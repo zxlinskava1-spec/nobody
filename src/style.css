@@ -68,6 +68,34 @@ body {
   overflow-y: auto;
 }
 
+.diag dd.largest {
+  white-space: pre-line;
+}
+
+.diag-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.diag-ctrl {
+  padding: 4px 8px;
+  border: 1px solid #2a3240;
+  border-radius: 6px;
+  background: transparent;
+  color: #d8dde6;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.diag-ctrl.active {
+  border-color: #7fa8ff;
+  background: rgb(127 168 255 / 0.18);
+  color: #eaf1ff;
+}
+
 .ok {
   color: #7ee2a8;
 }

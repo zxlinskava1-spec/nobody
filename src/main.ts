@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import './style.css';
 import {
   createDiagnosticsPanel,
@@ -8,6 +9,7 @@ import {
   MODEL_URL,
   readRendererInfo,
   type DiagnosticsPanel,
+  type LargestMesh,
   type ModelCandidate,
   type ModelStats,
 } from './diagnostics';
@@ -15,7 +17,10 @@ import {
 const app = document.getElementById('app');
 if (!app) throw new Error('#app not found');
 
-const diagnostics: DiagnosticsPanel = createDiagnosticsPanel(app, THREE.REVISION);
+const diagnostics: DiagnosticsPanel = createDiagnosticsPanel(app, THREE.REVISION, {
+  onToggleVertexColors: (ignore) => setIgnoreVertexColors(ignore),
+  onToggleHelpers: (show) => setShowHelpers(show),
+});
 
 let renderer: THREE.WebGLRenderer;
 try {
@@ -86,6 +91,18 @@ scene.add(key);
 const rim = new THREE.DirectionalLight(0x7fa8ff, 1.4);
 rim.position.set(-3, 2.5, -2.5);
 scene.add(rim);
+
+// Fill light from the front-left so untextured parts do not crush to black.
+const fill = new THREE.DirectionalLight(0xdfe8ff, 0.9);
+fill.position.set(-2, 1.4, 2.6);
+scene.add(fill);
+
+// Studio image-based light (PMREM) for soft reflections on untextured PBR materials.
+// Built once at startup. The render-on-demand loop does not touch it.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.85;
+pmrem.dispose();
 
 // Floor grid.
 const grid = new THREE.GridHelper(12, 24, 0x3a4658, 0x232b38);
@@ -251,23 +268,81 @@ async function probeModel(url: string): Promise<{ ok: true } | { ok: false; reas
   }
 }
 
+// ---- Loaded model state and view toggles ----
+
+const loaded: {
+  helperMeshes: THREE.Mesh[];
+  variantMeshes: THREE.Mesh[];
+  vertexColorMaterials: THREE.MeshStandardMaterial[];
+  ignoreVertexColors: boolean;
+  showHelpers: boolean;
+} = {
+  helperMeshes: [],
+  variantMeshes: [],
+  vertexColorMaterials: [],
+  ignoreVertexColors: true,
+  showHelpers: false,
+};
+
+function setIgnoreVertexColors(ignore: boolean): void {
+  loaded.ignoreVertexColors = ignore;
+  const apply = !ignore;
+  for (const material of loaded.vertexColorMaterials) {
+    if (material.vertexColors === apply) continue;
+    material.vertexColors = apply;
+    material.needsUpdate = true;
+  }
+  requestRender();
+}
+
+function setShowHelpers(show: boolean): void {
+  loaded.showHelpers = show;
+  for (const mesh of loaded.helperMeshes) mesh.visible = show;
+  requestRender();
+}
+
+/** True when the glTF node asks to be hidden. GLTFLoader r188 ignores KHR_node_visibility. */
+function isHiddenByGltfFlag(obj: THREE.Object3D): boolean {
+  const ext = (obj.userData as { gltfExtensions?: { KHR_node_visibility?: { visible?: boolean } } })
+    .gltfExtensions;
+  return ext?.KHR_node_visibility?.visible === false;
+}
+
+/** World box of the drawn character meshes only: no helper shapes, no hidden parts. */
+function characterBox(model: THREE.Object3D): THREE.Box3 | null {
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const tmp = new THREE.Box3();
+  const helpers = new Set<THREE.Object3D>(loaded.helperMeshes);
+  model.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || helpers.has(obj) || !obj.visible) return;
+    const geom = obj.geometry;
+    if (!geom.boundingBox) geom.computeBoundingBox();
+    if (!geom.boundingBox) return;
+    tmp.copy(geom.boundingBox).applyMatrix4(obj.matrixWorld);
+    box.union(tmp);
+  });
+  return box.isEmpty() ? null : box;
+}
+
 /** Scale the model to human height, put its feet at y = 0, and centre it on the grid. */
 function groundModel(model: THREE.Object3D): THREE.Box3 | null {
   model.position.set(0, 0, 0);
   model.scale.setScalar(1);
   model.updateMatrixWorld(true);
-  let box = new THREE.Box3().setFromObject(model);
-  if (box.isEmpty()) return null;
+  let box = characterBox(model);
+  if (!box) return null;
 
   const size = box.getSize(new THREE.Vector3());
   if (size.y > 1e-6) model.scale.setScalar(TARGET_HEIGHT / size.y);
   model.updateMatrixWorld(true);
-  box = new THREE.Box3().setFromObject(model);
+  box = characterBox(model);
+  if (!box) return null;
 
   const center = box.getCenter(new THREE.Vector3());
   model.position.set(-center.x, -box.min.y, -center.z);
   model.updateMatrixWorld(true);
-  return new THREE.Box3().setFromObject(model);
+  return characterBox(model);
 }
 
 /** Place the camera so the whole grounded model fits the viewport, for any screen aspect. */
@@ -287,15 +362,27 @@ function frameCamera(box: THREE.Box3): void {
 function analyzeModel(root: THREE.Object3D): ModelStats {
   let meshes = 0;
   let triangles = 0;
+  let colorVertices = 0;
+  let blackVertices = 0;
   const morphTargets = new Set<string>();
   const bones: string[] = [];
+  const vertexColorMeshes: string[] = [];
+  const sized: { name: string; size: [number, number, number] }[] = [];
+  const helpers = new Set<THREE.Object3D>(loaded.helperMeshes);
+  const tmp = new THREE.Box3();
+  const size = new THREE.Vector3();
+
   root.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      meshes += 1;
       const geom = obj.geometry;
-      const position = geom.getAttribute('position');
-      const count = geom.index ? geom.index.count : (position?.count ?? 0);
-      triangles += Math.floor(count / 3);
+      const color = geom.getAttribute('color');
+      if (color) {
+        vertexColorMeshes.push(obj.name || '(unnamed mesh)');
+        for (let i = 0; i < color.count; i += 1) {
+          colorVertices += 1;
+          if (Math.max(color.getX(i), color.getY(i), color.getZ(i)) < 0.05) blackVertices += 1;
+        }
+      }
       const dict = obj.morphTargetDictionary;
       if (dict) {
         for (const name of Object.keys(dict)) morphTargets.add(name);
@@ -303,12 +390,48 @@ function analyzeModel(root: THREE.Object3D): ModelStats {
         const morphCount = geom.morphAttributes.position?.length ?? 0;
         for (let i = 0; i < morphCount; i += 1) morphTargets.add(`(unnamed morph ${i})`);
       }
+      // Drawn character meshes only: skip helper shapes and hidden variant parts.
+      if (helpers.has(obj) || !obj.visible) return;
+      meshes += 1;
+      const position = geom.getAttribute('position');
+      const count = geom.index ? geom.index.count : (position?.count ?? 0);
+      triangles += Math.floor(count / 3);
+      if (!geom.boundingBox) geom.computeBoundingBox();
+      if (geom.boundingBox) {
+        tmp.copy(geom.boundingBox).applyMatrix4(obj.matrixWorld);
+        tmp.getSize(size);
+        sized.push({ name: obj.name || '(unnamed mesh)', size: [size.x, size.y, size.z] });
+      }
     }
     if (obj instanceof THREE.Bone) {
       bones.push(obj.name || '(unnamed bone)');
     }
   });
-  return { meshes, triangles, morphTargets: [...morphTargets], bones };
+
+  // Largest meshes first; merge equal sizes (for example the body split into 4 primitives).
+  sized.sort((a, b) => Math.max(...b.size) - Math.max(...a.size));
+  const largest: LargestMesh[] = [];
+  for (const item of sized) {
+    const key = item.size.map((v) => v.toFixed(2)).join('x');
+    const same = largest.find((m) => m.size.map((v) => v.toFixed(2)).join('x') === key);
+    if (same) {
+      same.count += 1;
+      continue;
+    }
+    if (largest.length < 6) largest.push({ name: item.name, size: item.size, count: 1 });
+  }
+
+  return {
+    meshes,
+    triangles,
+    helperMeshes: loaded.helperMeshes.map((m) => m.name || '(unnamed mesh)'),
+    variantMeshes: loaded.variantMeshes.map((m) => m.name || '(unnamed mesh)'),
+    vertexColorMeshes,
+    vertexColorBlackPct: colorVertices > 0 ? (blackVertices / colorVertices) * 100 : 0,
+    largest,
+    morphTargets: [...morphTargets],
+    bones,
+  };
 }
 
 async function loadModel(): Promise<void> {
@@ -326,6 +449,33 @@ async function loadModel(): Promise<void> {
     try {
       const gltf = await new GLTFLoader().loadAsync(candidate.url);
       const model = gltf.scene;
+
+      // Classify helper shapes and hidden parts, and find vertex-colored materials.
+      loaded.helperMeshes = [];
+      loaded.variantMeshes = [];
+      loaded.vertexColorMaterials = [];
+      const seenMaterials = new Set<THREE.Material>();
+      model.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        if (isHiddenByGltfFlag(obj)) {
+          if (obj instanceof THREE.SkinnedMesh) loaded.variantMeshes.push(obj);
+          else loaded.helperMeshes.push(obj);
+        }
+        for (const material of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+          if (!material || seenMaterials.has(material)) continue;
+          seenMaterials.add(material);
+          if ((material as THREE.MeshStandardMaterial).vertexColors) {
+            loaded.vertexColorMaterials.push(material as THREE.MeshStandardMaterial);
+          }
+        }
+      });
+      loaded.ignoreVertexColors = true;
+      loaded.showHelpers = false;
+      for (const mesh of loaded.variantMeshes) mesh.visible = false;
+      for (const mesh of loaded.helperMeshes) mesh.visible = false;
+      // Ignore COLOR_0 by default: this model stores near-black and heat-map data in it.
+      for (const material of loaded.vertexColorMaterials) material.vertexColors = false;
+
       const box = groundModel(model);
       scene.add(model);
       diagnostics.setModelLoaded(candidate, analyzeModel(model));

@@ -7,7 +7,9 @@ A small Vite + TypeScript + Three.js (WebGL2) viewport, wrapped in Capacitor And
 - Model loader: checks `./assets/models/human_base_female.glb` first. If it is missing or fails to load, it uses `VITE_MODEL_URL` as a fallback.
 - The loaded model is scaled to 1.7 m, its feet sit at `y = 0` on the floor grid, and the camera auto-frames it for the current screen shape.
 - 5 turnaround camera buttons: `FRONT 0°`, `3/4 FRONT 45°`, `PROFILE 90°`, `3/4 BACK 135°`, `REAR 180°`. They keep the current zoom and height. The active button is highlighted when the camera lines up with a preset.
-- Startup diagnostic panel: renderer label (`WebGLRenderer`), active context, WebGL2/WebGPU availability, GPU string, ANGLE backend, model state and source, and detected mesh count, triangle count, morph target names, and bone names.
+- Model cleanup for `Dva.Nyl.Packed.glb`: `COLOR_0` vertex colors are ignored by default (the data is mostly black and heat-map colors), rig helper shapes flagged by `KHR_node_visibility` (`BoneShape`, `CollarShape`, `PoleIKShape`) are hidden, and other hidden outfit parts stay hidden. Grounding and camera framing use the visible character meshes only.
+- Studio lighting: PMREM room environment for image-based light, plus hemisphere, key, rim, and fill lights. Untextured parts stay visible instead of crushing to black.
+- Startup diagnostic panel: renderer label (`WebGLRenderer`), active context, WebGL2/WebGPU availability, GPU string, ANGLE backend, lighting, model state and source, and detected mesh count, triangle count, morph target names, bone names, vertex color state, helper meshes, hidden variant parts, and the largest meshes by bounding box. Two buttons toggle "Ignore vertex colors" and "Show helper meshes" for comparison.
 - Renders on demand only: no frames are drawn while the camera is at rest.
 
 ## Model URL fallback

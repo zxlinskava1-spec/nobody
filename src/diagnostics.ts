@@ -11,11 +11,35 @@ export interface ModelCandidate {
   source: ModelSource;
 }
 
+export interface LargestMesh {
+  name: string;
+  /** World size in metres (after grounding), x × y × z. */
+  size: [number, number, number];
+  count: number;
+}
+
 export interface ModelStats {
+  /** Character meshes only (helper/rig shapes are not counted). */
   meshes: number;
   triangles: number;
+  /** Meshes flagged hidden by KHR_node_visibility that are not skinned (rig/control shapes). */
+  helperMeshes: string[];
+  /** Skinned meshes flagged hidden by KHR_node_visibility (alternate outfit/hair parts). */
+  variantMeshes: string[];
+  /** Meshes that carry a COLOR_0 vertex color attribute. */
+  vertexColorMeshes: string[];
+  /** Share of COLOR_0 vertices that are near black (0-100). */
+  vertexColorBlackPct: number;
+  largest: LargestMesh[];
   morphTargets: string[];
   bones: string[];
+}
+
+export interface DiagnosticsHandlers {
+  /** Called when the user clicks the vertex color toggle. */
+  onToggleVertexColors?: (ignore: boolean) => void;
+  /** Called when the user clicks the helper mesh toggle. */
+  onToggleHelpers?: (show: boolean) => void;
 }
 
 export interface RendererInfo {
@@ -40,7 +64,7 @@ function makeRow(dl: HTMLDListElement, [label, value, tone, cls]: Row): void {
   const dd = document.createElement('dd');
   dd.textContent = value;
   if (tone) dd.classList.add(tone);
-  if (cls) dd.classList.add(cls);
+  if (cls) for (const name of cls.split(' ')) dd.classList.add(name);
   dl.append(dt, dd);
 }
 
@@ -118,7 +142,11 @@ const candidateLabel = (candidate: ModelCandidate): string =>
 
 const listNames = (names: string[]): string => (names.length > 0 ? names.join(', ') : 'none detected');
 
-export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string): DiagnosticsPanel {
+export function createDiagnosticsPanel(
+  root: HTMLElement,
+  threeRevision: string,
+  handlers: DiagnosticsHandlers = {},
+): DiagnosticsPanel {
   const panel = document.createElement('aside');
   panel.className = 'diag';
   panel.setAttribute('role', 'status');
@@ -136,12 +164,49 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
   });
 
   const dl = document.createElement('dl');
+  const controls = document.createElement('div');
+  controls.className = 'diag-controls';
+
+  const vertexColorButton = document.createElement('button');
+  vertexColorButton.type = 'button';
+  vertexColorButton.className = 'diag-ctrl';
+  vertexColorButton.hidden = true;
+  vertexColorButton.addEventListener('click', () => {
+    loadedStats.ignoreVertexColors = !loadedStats.ignoreVertexColors;
+    handlers.onToggleVertexColors?.(loadedStats.ignoreVertexColors);
+    refresh();
+  });
+
+  const helperButton = document.createElement('button');
+  helperButton.type = 'button';
+  helperButton.className = 'diag-ctrl';
+  helperButton.hidden = true;
+  helperButton.addEventListener('click', () => {
+    loadedStats.showHelpers = !loadedStats.showHelpers;
+    handlers.onToggleHelpers?.(loadedStats.showHelpers);
+    refresh();
+  });
+
+  controls.append(vertexColorButton, helperButton);
+
   const errorBox = document.createElement('div');
   errorBox.className = 'error';
   errorBox.hidden = true;
 
-  panel.append(title, toggle, dl, errorBox);
+  panel.append(title, toggle, dl, controls, errorBox);
   root.append(panel);
+
+  // View state for the loaded model. Toggles start in the safe state:
+  // ignore the broken COLOR_0 data, hide the rig helper shapes.
+  const loadedStats: {
+    ignoreVertexColors: boolean;
+    showHelpers: boolean;
+    stats: ModelStats | null;
+  } = {
+    ignoreVertexColors: true,
+    showHelpers: false,
+    stats: null,
+  };
 
   const rows = new Map<string, Row>();
   const render = (): void => {
@@ -154,6 +219,49 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
     errorBox.textContent = message ?? '';
   };
 
+  const refresh = (): void => {
+    const stats = loadedStats.stats;
+    vertexColorButton.hidden = stats === null;
+    helperButton.hidden = stats === null;
+
+    if (stats) {
+      vertexColorButton.textContent = `Ignore vertex colors: ${loadedStats.ignoreVertexColors ? 'ON' : 'OFF'}`;
+      vertexColorButton.classList.toggle('active', loadedStats.ignoreVertexColors);
+      vertexColorButton.setAttribute('aria-pressed', loadedStats.ignoreVertexColors ? 'true' : 'false');
+
+      helperButton.textContent = `Show helper meshes: ${loadedStats.showHelpers ? 'ON' : 'OFF'}`;
+      helperButton.classList.toggle('active', loadedStats.showHelpers);
+      helperButton.setAttribute('aria-pressed', loadedStats.showHelpers ? 'true' : 'false');
+
+      if (stats.vertexColorMeshes.length === 0) {
+        rows.set('vertexColors', ['Vertex colors', 'none — no COLOR_0 in this model']);
+      } else {
+        const n = stats.vertexColorMeshes.length;
+        const pct = Math.round(stats.vertexColorBlackPct);
+        const note = `COLOR_0 in ${n} meshes, ${pct}% of those vertices are black`;
+        rows.set(
+          'vertexColors',
+          loadedStats.ignoreVertexColors
+            ? ['Vertex colors', `ignored (${note})`, 'ok']
+            : ['Vertex colors', `applied (${note})`, 'warn'],
+        );
+      }
+
+      if (stats.helperMeshes.length === 0) {
+        rows.set('helpers', ['Helper meshes', 'none found']);
+      } else {
+        const names = stats.helperMeshes.join(', ');
+        rows.set(
+          'helpers',
+          loadedStats.showHelpers
+            ? ['Helper meshes', `shown: ${names}`, 'warn', 'names']
+            : ['Helper meshes', `hidden: ${names}`, 'ok', 'names'],
+        );
+      }
+    }
+    render();
+  };
+
   rows.set('three', ['Three.js', `r${threeRevision}`, 'ok']);
   rows.set('renderer', ['Renderer', 'checking…']);
   rows.set('context', ['Active context', 'checking…']);
@@ -162,6 +270,7 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
   rows.set('vendor', ['GPU vendor', 'checking…']);
   rows.set('gpu', ['GPU renderer', 'checking…']);
   rows.set('angle', ['ANGLE backend', 'checking…']);
+  rows.set('lighting', ['Lighting', 'PMREM room environment + hemisphere, key, rim, fill', 'ok']);
   rows.set('model', ['Model', 'checking…']);
   rows.set('source', ['Model source', 'checking…']);
   rows.set('url', ['Model URL in use', MODEL_URL]);
@@ -171,6 +280,10 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
   rows.set('triangles', ['Triangles', '—']);
   rows.set('morphs', ['Morph targets', '—', undefined, 'names']);
   rows.set('bones', ['Bones', '—', undefined, 'names']);
+  rows.set('vertexColors', ['Vertex colors', '—']);
+  rows.set('helpers', ['Helper meshes', '—', undefined, 'names']);
+  rows.set('variants', ['Hidden variant parts', '—', undefined, 'names']);
+  rows.set('largest', ['Largest meshes', '—', undefined, 'largest']);
   render();
 
   return {
@@ -203,6 +316,9 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
     },
     setModelLoaded(candidate, stats) {
       const local = candidate.source === 'local';
+      loadedStats.stats = stats;
+      loadedStats.ignoreVertexColors = true;
+      loadedStats.showHelpers = false;
       rows.set(
         'model',
         ['Model', local ? 'loaded from local file' : 'loaded from fallback URL (local file missing)', local ? 'ok' : 'warn'],
@@ -222,10 +338,31 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
         'names',
       ]);
       rows.set('bones', [`Bones (${stats.bones.length})`, listNames(stats.bones), undefined, 'names']);
+      rows.set(
+        'variants',
+        stats.variantMeshes.length > 0
+          ? ['Hidden variant parts', `hidden by glTF flag: ${stats.variantMeshes.join(', ')}`, 'ok', 'names']
+          : ['Hidden variant parts', 'none'],
+      );
+      rows.set('largest', [
+        'Largest meshes',
+        stats.largest.length > 0
+          ? stats.largest
+              .map((m) => {
+                const [x, y, z] = m.size.map((v) => v.toFixed(2));
+                const many = m.count > 1 ? ` ×${m.count}` : '';
+                return `${m.name}${many} — ${x} × ${y} × ${z} m`;
+              })
+              .join('\n')
+          : 'none',
+        undefined,
+        'largest',
+      ]);
       setError(null);
-      render();
+      refresh();
     },
     setModelMissing(reasons) {
+      loadedStats.stats = null;
       rows.set('model', ['Model', 'MISSING — no model loaded', 'bad']);
       rows.set('source', ['Model source', 'none', 'bad']);
       rows.set('url', ['Model URL in use', 'none']);
@@ -233,6 +370,10 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
       rows.set('triangles', ['Triangles', '—']);
       rows.set('morphs', ['Morph targets', '—', undefined, 'names']);
       rows.set('bones', ['Bones', '—', undefined, 'names']);
+      rows.set('vertexColors', ['Vertex colors', '—']);
+      rows.set('helpers', ['Helper meshes', '—', undefined, 'names']);
+      rows.set('variants', ['Hidden variant parts', '—', undefined, 'names']);
+      rows.set('largest', ['Largest meshes', '—', undefined, 'largest']);
       setError(
         [
           'Model file not found.',
@@ -242,7 +383,7 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
           'The viewport shows the grid only. Add the file or set VITE_MODEL_URL, then rebuild.',
         ].join('\n'),
       );
-      render();
+      refresh();
     },
     setError(message) {
       setError(message);
