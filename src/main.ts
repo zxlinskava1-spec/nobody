@@ -142,6 +142,8 @@ const TARGET_Y_MAX = 1.4;
 const HEAD_MARGIN = 0.08;
 /** Bounding box of the grounded model, used by Reset View and double-tap recenter. */
 let modelBounds: THREE.Box3 | null = null;
+/** True while the Hand Close-up view is active; it skips the pan height clamp. */
+let closeupView = false;
 
 function constrainTargetAndFloor(): void {
   const target = controls.target;
@@ -154,7 +156,8 @@ function constrainTargetAndFloor(): void {
   const halfHeight = distance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.cos(elevation);
   const keepHead = modelBounds ? modelBounds.max.y + HEAD_MARGIN - halfHeight : TARGET_Y_MIN;
   const yMin = Math.min(TARGET_Y_MAX, Math.max(TARGET_Y_MIN, keepHead));
-  const clampedY = THREE.MathUtils.clamp(target.y, yMin, TARGET_Y_MAX);
+  // The Hand Close-up view frames a low, close target; keep its height while it is active.
+  const clampedY = closeupView ? target.y : THREE.MathUtils.clamp(target.y, yMin, TARGET_Y_MAX);
   const dy = clampedY - target.y;
   if (dy !== 0) {
     target.y = clampedY;
@@ -184,6 +187,58 @@ function draw(): void {
 controls.addEventListener('change', requestRender);
 controls.addEventListener('start', requestRender);
 controls.addEventListener('end', requestRender);
+
+let diagCollapsedBeforeCloseup = false;
+
+/** Collapse the diagnostics panel during Hand Close-up so it cannot cover the hand. */
+function setDiagCollapsed(collapse: boolean, remember = false): void {
+  const panel = app!.querySelector<HTMLElement>('.diag');
+  const toggle = panel?.querySelector<HTMLButtonElement>('.diag-toggle');
+  if (!panel || !toggle) return;
+  if (collapse) {
+    if (remember) diagCollapsedBeforeCloseup = panel.classList.contains('collapsed');
+    if (!panel.classList.contains('collapsed')) toggle.click();
+  } else if (!diagCollapsedBeforeCloseup && panel.classList.contains('collapsed')) {
+    toggle.click();
+  }
+}
+
+// Hand Close-up framing runs once the model is loaded: it centres on the left wrist and
+// middle finger, and fits the hand even on tall screens with a narrow field of view.
+function applyHandCloseup(): void {
+  closeupView = true;
+  setDiagCollapsed(true, true);
+  const target = controls.target;
+  const wrist = scene.getObjectByName('Hand_L')?.getWorldPosition(new THREE.Vector3());
+  const finger = scene.getObjectByName('Mid3_L')?.getWorldPosition(new THREE.Vector3());
+  if (wrist && finger) target.copy(wrist).add(finger).multiplyScalar(0.5);
+  else if (wrist) target.copy(wrist);
+  else target.set(0.4, 0.93, 0.03);
+  const vHalf = THREE.MathUtils.degToRad(camera.fov / 2);
+  const distance = Math.max(
+    controls.minDistance + 0.05,
+    0.16 / (Math.tan(vHalf) * Math.min(camera.aspect, 1)),
+    0.55,
+  );
+  applyPreset(HAND_CLOSEUP.azimuth, { distance, elevationDeg: HAND_CLOSEUP.elevationDeg });
+}
+
+/** Turnaround preset buttons: from the Hand Close-up they also restore the full-body framing. */
+function selectTurnaroundPreset(azimuthDeg: number): void {
+  if (closeupView) {
+    closeupView = false;
+    setDiagCollapsed(false);
+    if (modelBounds) {
+      frameCamera(modelBounds, azimuthDeg);
+    } else {
+      controls.target.set(0, 0.9, 0);
+      applyPreset(azimuthDeg, { distance: 3.9, elevationDeg: DEFAULT_ELEVATION });
+    }
+    requestRender();
+    return;
+  }
+  applyPreset(azimuthDeg);
+}
 
 // ---- Turnaround camera presets ----
 
@@ -215,10 +270,23 @@ for (const preset of PRESETS) {
   btn.className = 'preset';
   btn.textContent = preset.label;
   btn.title = `Turn camera to ${preset.label}`;
-  btn.addEventListener('click', () => applyPreset(preset.azimuth));
+  btn.addEventListener('click', () => selectTurnaroundPreset(preset.azimuth));
   presetBar.append(btn);
   presetButtons.set(preset.id, btn);
 }
+
+// Compact close-up preset for the left hand (the hand on the right side of the screen in the
+// 3/4 front view). It is a temporary inspection view: Reset View or any turnaround preset
+// leaves it.
+const HAND_CLOSEUP = { azimuth: 80, elevationDeg: 8 };
+const handButton = document.createElement('button');
+handButton.type = 'button';
+handButton.className = 'preset';
+handButton.textContent = 'Hand Close-up';
+handButton.title = 'Zoom in on the left hand';
+handButton.setAttribute('aria-pressed', 'false');
+handButton.addEventListener('click', () => applyHandCloseup());
+presetBar.append(handButton);
 app.append(presetBar);
 
 function cameraAzimuth(): number {
@@ -258,10 +326,12 @@ function updatePresetHighlight(): void {
     const angular = Math.min(diff, 360 - diff);
     const btn = presetButtons.get(preset.id);
     if (!btn) continue;
-    const active = angular <= 2;
+    const active = !closeupView && angular <= 2;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   }
+  handButton.classList.toggle('active', closeupView);
+  handButton.setAttribute('aria-pressed', closeupView ? 'true' : 'false');
 }
 
 controls.addEventListener('change', updatePresetHighlight);
@@ -827,6 +897,18 @@ const partGroups: Record<PartId, { label: string; meshes: THREE.Mesh[] }> = {
 const PART_IDS: readonly PartId[] = ['bracelets', 'hair'];
 const partShown: Record<PartId, boolean> = { bracelets: false, hair: true };
 
+// Fixed neutral matte material for the hair set (DVa_OW2_Hair, DVa_OW2_Hair_Tie, DVa_OW2_Nape).
+// It is not in the shading snapshots, so presets do not recolour it and the Procedural Skin
+// (Lite) shader is never installed on it.
+const hairMaterial = new THREE.MeshStandardMaterial({
+  name: 'Hair neutral matte',
+  color: 0x514c47,
+  roughness: 0.9,
+  metalness: 0,
+  envMapIntensity: 0.4,
+  side: THREE.DoubleSide,
+});
+
 /** Major poseable joints only, out of the 499-bone skeleton. */
 const BONE_SPECS: readonly { label: string; bone: string }[] = [
   { label: 'Neck', bone: 'neckLower' },
@@ -1322,7 +1404,7 @@ function groundModel(model: THREE.Object3D): THREE.Box3 | null {
 }
 
 /** Place the camera so the whole grounded model fits the viewport, for any screen aspect. */
-function frameCamera(box: THREE.Box3): void {
+function frameCamera(box: THREE.Box3, azimuthDeg: number = PRESETS[1].azimuth): void {
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
   const radius = Math.max(size.length() / 2, 0.25);
@@ -1332,11 +1414,15 @@ function frameCamera(box: THREE.Box3): void {
   controls.target.copy(center);
   controls.minDistance = Math.max(0.25, radius * 0.4);
   controls.maxDistance = Math.max(distance * 2.5, 9);
-  applyPreset(PRESETS[1].azimuth, { distance, elevationDeg: DEFAULT_ELEVATION });
+  applyPreset(azimuthDeg, { distance, elevationDeg: DEFAULT_ELEVATION });
 }
 
 /** Reset View and double-tap: recenter the model, fit it in view, back to 3/4 front. */
 function resetView(): void {
+  if (closeupView) {
+    closeupView = false;
+    setDiagCollapsed(false);
+  }
   if (modelBounds) {
     frameCamera(modelBounds);
   } else {
@@ -1477,6 +1563,9 @@ async function loadModel(): Promise<void> {
       loaded.showHelpers = false;
       for (const mesh of loaded.variantMeshes) mesh.visible = false;
       for (const mesh of loaded.helperMeshes) mesh.visible = false;
+      // Hair meshes get their own neutral matte material so they stay out of the skin shader
+      // and shading presets. The original hair materials are left untouched for other meshes.
+      for (const mesh of partGroups.hair.meshes) mesh.material = hairMaterial;
       for (const id of PART_IDS) applyPartVisibility(id);
       // Ignore COLOR_0 by default: this model stores near-black and heat-map data in it.
       for (const material of loaded.vertexColorMaterials) material.vertexColors = false;

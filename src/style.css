@@ -232,13 +232,13 @@ body {
   background: #2a3240;
 }
 
-/* Skin sliders row inside the look bar, shown only for Procedural Skin (Lite). */
+/* Skin sliders row inside the look bar, shown only for Procedural Skin (Lite).
+   A grid of wrapping columns keeps label, slider and value apart on narrow and
+   split-screen widths: three columns when they fit, then two, then one. */
 .skin-row {
   flex: 1 0 100%;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 4px 12px;
   padding-top: 4px;
   border-top: 1px solid #1c232e;
@@ -249,23 +249,38 @@ body {
 }
 
 .skin-ctl {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 10px;
   color: #9fb0c8;
 }
 
+.skin-ctl > span {
+  white-space: nowrap;
+}
+
 .skin-ctl input {
-  width: 84px;
+  width: 100%;
+  min-width: 0;
   margin: 0;
   accent-color: #7fa8ff;
 }
 
 .skin-ctl output {
-  flex: 0 0 26px;
+  min-width: 3ch;
   text-align: right;
+  font-variant-numeric: tabular-nums;
   color: #c4cedd;
+}
+
+/* On narrow screens each slider gets its own full-width row. */
+@media (max-width: 480px) {
+  .skin-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Rig & Morphs drawer: a bottom sheet that covers the bars while it is open. */
