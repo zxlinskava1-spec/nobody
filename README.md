@@ -1,11 +1,26 @@
-# Nobody Viewport — Step 1
+# Nobody Viewport — Step 2
 
 A small Vite + TypeScript + Three.js (WebGL2) viewport, wrapped in Capacitor Android.
 
 - Dark studio background with a floor grid.
 - Touch orbit controls: 1 finger rotates, 2 fingers pinch and pan.
-- Startup diagnostic panel: renderer class, active context, WebGL2/WebGPU availability, GPU string, ANGLE backend, and whether `public/assets/models/human_base_female.glb` exists.
+- Model loader: checks `./assets/models/human_base_female.glb` first. If it is missing or fails to load, it uses `VITE_MODEL_URL` as a fallback.
+- The loaded model is scaled to 1.7 m, its feet sit at `y = 0` on the floor grid, and the camera auto-frames it for the current screen shape.
+- 5 turnaround camera buttons: `FRONT 0°`, `3/4 FRONT 45°`, `PROFILE 90°`, `3/4 BACK 135°`, `REAR 180°`. They keep the current zoom and height. The active button is highlighted when the camera lines up with a preset.
+- Startup diagnostic panel: renderer label (`WebGLRenderer`), active context, WebGL2/WebGPU availability, GPU string, ANGLE backend, model state and source, and detected mesh count, triangle count, morph target names, and bone names.
 - Renders on demand only: no frames are drawn while the camera is at rest.
+
+## Model URL fallback
+
+The fallback URL is read at build time from the Vite env variable `VITE_MODEL_URL`.
+
+- Local: create a file named `.env` in the project root with `VITE_MODEL_URL=<url>`, or export the variable before `npm run build`.
+- CI (GitHub Actions): add a repository variable or secret named `VITE_MODEL_URL` in
+  GitHub → Settings → Secrets and variables → Actions. The workflow passes it to the build.
+- The URL must be reachable from the app WebView and allow cross-origin reads (CORS).
+  The diagnostic panel shows the exact reason when the fallback check or load fails.
+
+The local bundled file still wins when it exists at `public/assets/models/human_base_female.glb`.
 
 ## Run and build
 
@@ -33,9 +48,3 @@ npm run apk
 
 The test APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 Install it with `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.
-
-## Model
-
-Put the model at `public/assets/models/human_base_female.glb`. It is served at
-`./assets/models/human_base_female.glb`. If the file is missing, the panel shows it in red
-with the exact expected path. The grid still renders, so the screen is never blank.

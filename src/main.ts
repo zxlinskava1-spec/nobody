@@ -4,10 +4,12 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import './style.css';
 import {
   createDiagnosticsPanel,
-  MODEL_SOURCE_PATH,
+  MODEL_FALLBACK_URL,
   MODEL_URL,
   readRendererInfo,
   type DiagnosticsPanel,
+  type ModelCandidate,
+  type ModelStats,
 } from './diagnostics';
 
 const app = document.getElementById('app');
@@ -17,7 +19,7 @@ const diagnostics: DiagnosticsPanel = createDiagnosticsPanel(app, THREE.REVISION
 
 let renderer: THREE.WebGLRenderer;
 try {
-  // WebGL2 only. No WebGPU renderer in Step 1.
+  // WebGL2 only. No WebGPU renderer.
   renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 } catch (err) {
   diagnostics.setError(`WebGL2 renderer could not start: ${String(err)}`);
@@ -34,7 +36,8 @@ app.append(renderer.domElement);
 const gl = renderer.getContext();
 const info = readRendererInfo(
   renderer.domElement,
-  renderer.constructor.name,
+  // Literal label: constructor names change in minified builds.
+  'WebGLRenderer',
   THREE.REVISION,
   gl instanceof WebGL2RenderingContext,
 );
@@ -121,6 +124,90 @@ controls.addEventListener('change', requestRender);
 controls.addEventListener('start', requestRender);
 controls.addEventListener('end', requestRender);
 
+// ---- Turnaround camera presets ----
+
+const TARGET_HEIGHT = 1.7; // metres
+const DEFAULT_ELEVATION = 5; // degrees above the orbit target
+
+interface CameraPreset {
+  id: string;
+  label: string;
+  /** Degrees around +Y, measured from the model front (+Z). */
+  azimuth: number;
+}
+
+const PRESETS: readonly CameraPreset[] = [
+  { id: 'front', label: 'FRONT 0°', azimuth: 0 },
+  { id: 'three-quarter-front', label: '3/4 FRONT 45°', azimuth: 45 },
+  { id: 'profile', label: 'PROFILE 90°', azimuth: 90 },
+  { id: 'three-quarter-back', label: '3/4 BACK 135°', azimuth: 135 },
+  { id: 'rear', label: 'REAR 180°', azimuth: 180 },
+];
+
+const presetBar = document.createElement('nav');
+presetBar.className = 'presets';
+presetBar.setAttribute('aria-label', 'Turnaround camera presets');
+const presetButtons = new Map<string, HTMLButtonElement>();
+for (const preset of PRESETS) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'preset';
+  btn.textContent = preset.label;
+  btn.title = `Turn camera to ${preset.label}`;
+  btn.addEventListener('click', () => applyPreset(preset.azimuth));
+  presetBar.append(btn);
+  presetButtons.set(preset.id, btn);
+}
+app.append(presetBar);
+
+function cameraAzimuth(): number {
+  const o = camera.position.clone().sub(controls.target);
+  return THREE.MathUtils.euclideanModulo(THREE.MathUtils.radToDeg(Math.atan2(o.x, o.z)), 360);
+}
+
+function cameraElevation(): number {
+  const o = camera.position.clone().sub(controls.target);
+  const horiz = Math.hypot(o.x, o.z);
+  if (horiz < 1e-3) return DEFAULT_ELEVATION;
+  return THREE.MathUtils.radToDeg(Math.atan2(o.y, horiz));
+}
+
+/** Orbit the camera around the target to the given azimuth. Keeps distance and elevation. */
+function applyPreset(azimuthDeg: number, opts?: { distance?: number; elevationDeg?: number }): void {
+  const target = controls.target;
+  const offset = camera.position.clone().sub(target);
+  const distance = Math.max(opts?.distance ?? offset.length(), 0.01);
+  const elevationDeg = opts?.elevationDeg ?? cameraElevation();
+  const az = THREE.MathUtils.degToRad(azimuthDeg);
+  const el = THREE.MathUtils.degToRad(elevationDeg);
+  camera.position.set(
+    target.x + Math.sin(az) * Math.cos(el) * distance,
+    target.y + Math.sin(el) * distance,
+    target.z + Math.cos(az) * Math.cos(el) * distance,
+  );
+  camera.lookAt(target);
+  controls.update();
+  requestRender();
+}
+
+function updatePresetHighlight(): void {
+  const az = cameraAzimuth();
+  for (const preset of PRESETS) {
+    const diff = Math.abs(az - preset.azimuth);
+    const angular = Math.min(diff, 360 - diff);
+    const btn = presetButtons.get(preset.id);
+    if (!btn) continue;
+    const active = angular <= 2;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+}
+
+controls.addEventListener('change', updatePresetHighlight);
+
+// Start at a 3/4 front view, framed for a human-height model.
+applyPreset(PRESETS[1].azimuth, { distance: 3.9, elevationDeg: DEFAULT_ELEVATION });
+
 window.addEventListener('resize', () => {
   const w = window.innerWidth;
   const h = window.innerHeight;
@@ -133,55 +220,133 @@ window.addEventListener('resize', () => {
 
 requestRender();
 
-/** Check whether the model file exists. Missing file is reported, never hidden. */
-async function checkModel(): Promise<boolean> {
+// ---- Model loading ----
+
+function modelCandidates(): ModelCandidate[] {
+  const list: ModelCandidate[] = [{ url: MODEL_URL, source: 'local' }];
+  if (MODEL_FALLBACK_URL && MODEL_FALLBACK_URL !== MODEL_URL) {
+    list.push({ url: MODEL_FALLBACK_URL, source: 'fallback' });
+  }
+  return list;
+}
+
+const candidateLabel = (candidate: ModelCandidate): string =>
+  candidate.source === 'local' ? 'local file' : 'VITE_MODEL_URL fallback';
+
+/** Check a URL without downloading the whole file. Missing file or HTML fallback = not found. */
+async function probeModel(url: string): Promise<{ ok: true } | { ok: false; reason: string }> {
   try {
-    const res = await fetch(MODEL_URL, { cache: 'no-store' });
+    const res = await fetch(url, { cache: 'no-store' });
     const type = res.headers.get('content-type') ?? '';
     const looksLikeHtml = type.includes('text/html');
-    if (!res.ok || looksLikeHtml) {
-      diagnostics.setModel('missing', `HTTP ${res.status}${looksLikeHtml ? ', got HTML fallback' : ''}`);
-      return false;
-    }
-    const blob = await res.blob();
-    if (blob.size === 0) {
-      diagnostics.setModel('missing', 'file is empty');
-      return false;
-    }
-    diagnostics.setModel('found');
-    return true;
+    const length = Number(res.headers.get('content-length') ?? NaN);
+    // Only the headers are needed for the check; drop the body.
+    void res.body?.cancel().catch(() => undefined);
+    if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
+    if (looksLikeHtml) return { ok: false, reason: `HTTP ${res.status}, got HTML fallback instead of a GLB` };
+    if (Number.isFinite(length) && length === 0) return { ok: false, reason: 'file is empty' };
+    return { ok: true };
   } catch (err) {
-    diagnostics.setModel('missing', String(err));
-    return false;
+    return { ok: false, reason: String(err) };
   }
 }
 
-async function loadModel(): Promise<void> {
-  const found = await checkModel();
-  if (!found) return;
-  try {
-    const gltf = await new GLTFLoader().loadAsync(MODEL_URL);
-    const model = gltf.scene;
-    // Place the model on the floor and frame it at human height.
-    const box = new THREE.Box3().setFromObject(model);
-    const size = new THREE.Vector3();
-    const center = new THREE.Vector3();
-    box.getSize(size);
-    box.getCenter(center);
-    if (size.y > 0) {
-      const scale = 1.7 / size.y;
-      model.scale.setScalar(scale);
+/** Scale the model to human height, put its feet at y = 0, and centre it on the grid. */
+function groundModel(model: THREE.Object3D): THREE.Box3 | null {
+  model.position.set(0, 0, 0);
+  model.scale.setScalar(1);
+  model.updateMatrixWorld(true);
+  let box = new THREE.Box3().setFromObject(model);
+  if (box.isEmpty()) return null;
+
+  const size = box.getSize(new THREE.Vector3());
+  if (size.y > 1e-6) model.scale.setScalar(TARGET_HEIGHT / size.y);
+  model.updateMatrixWorld(true);
+  box = new THREE.Box3().setFromObject(model);
+
+  const center = box.getCenter(new THREE.Vector3());
+  model.position.set(-center.x, -box.min.y, -center.z);
+  model.updateMatrixWorld(true);
+  return new THREE.Box3().setFromObject(model);
+}
+
+/** Place the camera so the whole grounded model fits the viewport, for any screen aspect. */
+function frameCamera(box: THREE.Box3): void {
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const radius = Math.max(size.length() / 2, 0.25);
+  const vHalf = THREE.MathUtils.degToRad(camera.fov / 2);
+  const hHalf = Math.atan(Math.tan(vHalf) * camera.aspect);
+  const distance = (radius * 1.15) / Math.sin(Math.min(vHalf, hHalf));
+  controls.target.copy(center);
+  controls.minDistance = Math.max(0.25, radius * 0.4);
+  controls.maxDistance = Math.max(distance * 2.5, 9);
+  applyPreset(PRESETS[1].azimuth, { distance, elevationDeg: DEFAULT_ELEVATION });
+}
+
+function analyzeModel(root: THREE.Object3D): ModelStats {
+  let meshes = 0;
+  let triangles = 0;
+  const morphTargets = new Set<string>();
+  const bones: string[] = [];
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      meshes += 1;
+      const geom = obj.geometry;
+      const position = geom.getAttribute('position');
+      const count = geom.index ? geom.index.count : (position?.count ?? 0);
+      triangles += Math.floor(count / 3);
+      const dict = obj.morphTargetDictionary;
+      if (dict) {
+        for (const name of Object.keys(dict)) morphTargets.add(name);
+      } else {
+        const morphCount = geom.morphAttributes.position?.length ?? 0;
+        for (let i = 0; i < morphCount; i += 1) morphTargets.add(`(unnamed morph ${i})`);
+      }
     }
-    box.setFromObject(model);
-    box.getCenter(center);
-    model.position.x -= center.x;
-    model.position.z -= center.z;
-    model.position.y -= box.min.y;
-    scene.add(model);
-    requestRender();
-  } catch (err) {
-    diagnostics.setModel('missing', `file exists at ${MODEL_SOURCE_PATH} but failed to load: ${String(err)}`);
+    if (obj instanceof THREE.Bone) {
+      bones.push(obj.name || '(unnamed bone)');
+    }
+  });
+  return { meshes, triangles, morphTargets: [...morphTargets], bones };
+}
+
+async function loadModel(): Promise<void> {
+  diagnostics.setModelChecking();
+  const reasons: string[] = [];
+  const candidates = modelCandidates();
+
+  for (const candidate of candidates) {
+    const probe = await probeModel(candidate.url);
+    if (!probe.ok) {
+      reasons.push(`${candidateLabel(candidate)} (${candidate.url}): ${probe.reason}`);
+      continue;
+    }
+    diagnostics.setModelLoading(candidate);
+    try {
+      const gltf = await new GLTFLoader().loadAsync(candidate.url);
+      const model = gltf.scene;
+      const box = groundModel(model);
+      scene.add(model);
+      diagnostics.setModelLoaded(candidate, analyzeModel(model));
+      if (box) {
+        frameCamera(box);
+      } else {
+        diagnostics.setError('Model loaded, but it has no mesh geometry.');
+      }
+      requestRender();
+      return;
+    } catch (err) {
+      reasons.push(`${candidateLabel(candidate)} (${candidate.url}): load error: ${String(err)}`);
+    }
   }
+
+  if (!MODEL_FALLBACK_URL) {
+    reasons.push('VITE_MODEL_URL is not set, so there is no fallback URL');
+  } else if (MODEL_FALLBACK_URL === MODEL_URL) {
+    reasons.push('VITE_MODEL_URL points to the same local URL, so there is no separate fallback');
+  }
+  diagnostics.setModelMissing(reasons);
 }
 
 void loadModel();

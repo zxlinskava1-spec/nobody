@@ -2,6 +2,21 @@
 
 export const MODEL_SOURCE_PATH = 'public/assets/models/human_base_female.glb';
 export const MODEL_URL = './assets/models/human_base_female.glb';
+export const MODEL_FALLBACK_URL = (import.meta.env.VITE_MODEL_URL ?? '').trim();
+
+export type ModelSource = 'local' | 'fallback';
+
+export interface ModelCandidate {
+  url: string;
+  source: ModelSource;
+}
+
+export interface ModelStats {
+  meshes: number;
+  triangles: number;
+  morphTargets: string[];
+  bones: string[];
+}
 
 export interface RendererInfo {
   /** e.g. "WebGLRenderer" */
@@ -16,14 +31,16 @@ export interface RendererInfo {
   angleBackend: string;
 }
 
-type Row = [label: string, value: string, tone?: 'ok' | 'bad' | 'warn'];
+type Tone = 'ok' | 'bad' | 'warn';
+type Row = [label: string, value: string, tone?: Tone, cls?: string];
 
-function makeRow(dl: HTMLDListElement, [label, value, tone]: Row): void {
+function makeRow(dl: HTMLDListElement, [label, value, tone, cls]: Row): void {
   const dt = document.createElement('dt');
   dt.textContent = label;
   const dd = document.createElement('dd');
   dd.textContent = value;
-  if (tone) dd.className = tone;
+  if (tone) dd.classList.add(tone);
+  if (cls) dd.classList.add(cls);
   dl.append(dt, dd);
 }
 
@@ -88,10 +105,18 @@ export function readRendererInfo(
 
 export interface DiagnosticsPanel {
   setRenderer(info: RendererInfo): void;
-  setModel(state: 'checking' | 'found' | 'missing', error?: string): void;
+  setModelChecking(): void;
+  setModelLoading(candidate: ModelCandidate): void;
+  setModelLoaded(candidate: ModelCandidate, stats: ModelStats): void;
+  setModelMissing(reasons: string[]): void;
   setError(message: string): void;
   setAngles(info: { angle: string; rendererString: string; vendor: string }): void;
 }
+
+const candidateLabel = (candidate: ModelCandidate): string =>
+  candidate.source === 'local' ? 'local file' : 'VITE_MODEL_URL fallback';
+
+const listNames = (names: string[]): string => (names.length > 0 ? names.join(', ') : 'none detected');
 
 export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string): DiagnosticsPanel {
   const panel = document.createElement('aside');
@@ -130,7 +155,7 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
   };
 
   rows.set('three', ['Three.js', `r${threeRevision}`, 'ok']);
-  rows.set('renderer', ['Renderer class', 'checking…']);
+  rows.set('renderer', ['Renderer', 'checking…']);
   rows.set('context', ['Active context', 'checking…']);
   rows.set('webgl2', ['WebGL2 available', 'checking…']);
   rows.set('webgpu', ['WebGPU available', 'checking…']);
@@ -138,35 +163,85 @@ export function createDiagnosticsPanel(root: HTMLElement, threeRevision: string)
   rows.set('gpu', ['GPU renderer', 'checking…']);
   rows.set('angle', ['ANGLE backend', 'checking…']);
   rows.set('model', ['Model', 'checking…']);
-  rows.set('path', ['Expected source path', MODEL_SOURCE_PATH]);
-  rows.set('url', ['Served URL', MODEL_URL]);
+  rows.set('source', ['Model source', 'checking…']);
+  rows.set('url', ['Model URL in use', MODEL_URL]);
+  rows.set('path', ['Expected local path', MODEL_SOURCE_PATH]);
+  rows.set('fallback', ['Fallback (VITE_MODEL_URL)', MODEL_FALLBACK_URL || 'not set', MODEL_FALLBACK_URL ? 'ok' : 'warn']);
+  rows.set('meshes', ['Meshes', '—']);
+  rows.set('triangles', ['Triangles', '—']);
+  rows.set('morphs', ['Morph targets', '—', undefined, 'names']);
+  rows.set('bones', ['Bones', '—', undefined, 'names']);
   render();
 
   return {
     setRenderer(info) {
-      rows.set('renderer', ['Renderer class', info.className, info.className === 'WebGLRenderer' ? 'ok' : 'warn']);
+      rows.set('renderer', ['Renderer', info.className, info.className === 'WebGLRenderer' ? 'ok' : 'warn']);
       rows.set('context', ['Active context', info.contextName, info.contextName === 'WebGL2' ? 'ok' : 'warn']);
       rows.set('webgl2', ['WebGL2 available', info.webgl2Available ? 'yes' : 'no', info.webgl2Available ? 'ok' : 'bad']);
-      rows.set('webgpu', ['WebGPU available', info.webgpuAvailable ? 'yes (not used in Step 1)' : 'no', info.webgpuAvailable ? 'ok' : 'warn']);
+      rows.set('webgpu', ['WebGPU available', info.webgpuAvailable ? 'yes (not used)' : 'no', info.webgpuAvailable ? 'ok' : 'warn']);
       rows.set('vendor', ['GPU vendor', info.vendor, 'ok']);
       rows.set('gpu', ['GPU renderer', info.renderer, 'ok']);
       rows.set('angle', ['ANGLE backend', info.angleBackend, 'ok']);
       render();
     },
-    setModel(state, error) {
-      if (state === 'found') {
-        rows.set('model', ['Model', 'found — loading', 'ok']);
-        setError(null);
-      } else if (state === 'missing') {
-        rows.set('model', ['Model', `MISSING — expected at ${MODEL_SOURCE_PATH}`, 'bad']);
-        setError(
-          `Model file not found.\nExpected source path: ${MODEL_SOURCE_PATH}\nServed URL: ${MODEL_URL}\n` +
-            `The viewport is showing the grid only. Add the file and rebuild.` +
-            (error ? `\nDetail: ${error}` : ''),
-        );
-      } else {
-        rows.set('model', ['Model', 'checking…']);
-      }
+    setModelChecking() {
+      rows.set('model', ['Model', 'checking…']);
+      rows.set('source', ['Model source', 'checking…']);
+      rows.set('url', ['Model URL in use', MODEL_URL]);
+      render();
+    },
+    setModelLoading(candidate) {
+      rows.set(
+        'model',
+        candidate.source === 'local'
+          ? ['Model', 'found — loading', 'ok']
+          : ['Model', 'local file missing — loading fallback', 'warn'],
+      );
+      rows.set('source', ['Model source', candidateLabel(candidate)]);
+      rows.set('url', ['Model URL in use', candidate.url]);
+      render();
+    },
+    setModelLoaded(candidate, stats) {
+      const local = candidate.source === 'local';
+      rows.set(
+        'model',
+        ['Model', local ? 'loaded from local file' : 'loaded from fallback URL (local file missing)', local ? 'ok' : 'warn'],
+      );
+      rows.set('source', ['Model source', candidateLabel(candidate), local ? 'ok' : 'warn']);
+      rows.set('url', ['Model URL in use', candidate.url]);
+      rows.set('meshes', ['Meshes', String(stats.meshes), stats.meshes > 0 ? 'ok' : 'bad']);
+      rows.set('triangles', [
+        'Triangles',
+        stats.triangles.toLocaleString('en-US'),
+        stats.triangles > 0 ? 'ok' : 'bad',
+      ]);
+      rows.set('morphs', [
+        `Morph targets (${stats.morphTargets.length})`,
+        listNames(stats.morphTargets),
+        undefined,
+        'names',
+      ]);
+      rows.set('bones', [`Bones (${stats.bones.length})`, listNames(stats.bones), undefined, 'names']);
+      setError(null);
+      render();
+    },
+    setModelMissing(reasons) {
+      rows.set('model', ['Model', 'MISSING — no model loaded', 'bad']);
+      rows.set('source', ['Model source', 'none', 'bad']);
+      rows.set('url', ['Model URL in use', 'none']);
+      rows.set('meshes', ['Meshes', '—']);
+      rows.set('triangles', ['Triangles', '—']);
+      rows.set('morphs', ['Morph targets', '—', undefined, 'names']);
+      rows.set('bones', ['Bones', '—', undefined, 'names']);
+      setError(
+        [
+          'Model file not found.',
+          `Local path: ${MODEL_SOURCE_PATH} (served at ${MODEL_URL})`,
+          `Fallback VITE_MODEL_URL: ${MODEL_FALLBACK_URL || 'not set'}`,
+          ...(reasons.length > 0 ? ['Details:', ...reasons.map((reason) => `- ${reason}`)] : []),
+          'The viewport shows the grid only. Add the file or set VITE_MODEL_URL, then rebuild.',
+        ].join('\n'),
+      );
       render();
     },
     setError(message) {

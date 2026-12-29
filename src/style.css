@@ -63,6 +63,11 @@ body {
   word-break: break-word;
 }
 
+.diag dd.names {
+  max-height: 84px;
+  overflow-y: auto;
+}
+
 .ok {
   color: #7ee2a8;
 }
@@ -83,6 +88,7 @@ body {
   border-radius: 6px;
   background: rgb(255 123 114 / 0.12);
   color: #ffb3ad;
+  white-space: pre-wrap;
 }
 
 .diag.collapsed dl,
@@ -101,4 +107,48 @@ body {
   color: #9fb0c8;
   font: inherit;
   font-size: 10px;
+}
+
+.presets {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  max-width: calc(100vw - 20px);
+  padding: 6px;
+  overflow-x: auto;
+  border: 1px solid #2a3240;
+  border-radius: 999px;
+  background: rgb(12 15 20 / 0.9);
+  z-index: 10;
+  scrollbar-width: none;
+}
+
+.presets::-webkit-scrollbar {
+  display: none;
+}
+
+.preset {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: 1px solid #2a3240;
+  border-radius: 999px;
+  background: transparent;
+  color: #d8dde6;
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.preset:hover {
+  border-color: #4a5a72;
+}
+
+.preset.active {
+  border-color: #7fa8ff;
+  background: rgb(127 168 255 / 0.18);
+  color: #eaf1ff;
 }

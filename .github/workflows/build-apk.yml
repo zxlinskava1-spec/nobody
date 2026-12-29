@@ -39,6 +39,10 @@ jobs:
         run: npm ci
 
       - name: Build debug APK
+        env:
+          # Optional fallback URL for human_base_female.glb (for example a GitHub Release asset URL).
+          # Set it as a repository variable or secret named VITE_MODEL_URL.
+          VITE_MODEL_URL: ${{ vars.VITE_MODEL_URL || secrets.VITE_MODEL_URL }}
         run: |
           chmod +x android/gradlew
           npm run apk
