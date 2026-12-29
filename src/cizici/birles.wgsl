@@ -1,3 +1,0 @@
-// İKİ HARİTA → BİR DİZİ: dışarıdan gelen küçük haritalar (kıl τ + kök; gerinim + kan) tek bağlamaya iner, ana geçiş 16 doku sınırında kalır.
-@bag var a: texture_2d<f32>; @bag var b: texture_2d<f32>; @bag var orn: sampler; @bag var yazA: texture_storage_2d<rgba16float, write>; @bag var yazB: texture_storage_2d<rgba16float, write>;
-@compute @workgroup_size(8, 8) fn cs(@builtin(global_invocation_id) id: vec3u) { let n = textureDimensions(yazA); if (any(id.xy >= n)) { return; } let uv = (vec2f(id.xy) + 0.5) / vec2f(n); textureStore(yazA, id.xy, textureSampleLevel(a, orn, uv, 0.0)); textureStore(yazB, id.xy, textureSampleLevel(b, orn, uv, 0.0)); }

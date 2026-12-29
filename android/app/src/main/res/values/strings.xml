@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Nobody Viewport</string>
+    <string name="title_activity_main">Nobody Viewport</string>
+    <string name="package_name">com.nobody.viewport</string>
+    <string name="custom_url_scheme">com.nobody.viewport</string>
+</resources>

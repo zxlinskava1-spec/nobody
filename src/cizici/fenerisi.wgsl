@@ -1,2 +1,0 @@
-/** Fenerin saçılmaya giren ışığı (UV hesap geçişi). Örneklerin dönüşü teksele sabit: taneyi zaman değil, saçılmanın kendisi yayar; fener oynarken geçmiş yok, kuyruk da yok. */
-fn fenerIsinim(P: vec3f, N: vec3f, kt: vec4f, id: vec2u) -> vec3f { let fe = fenerE(P); if (max(fe.r, max(fe.g, fe.b)) < 1e-5) { return vec3f(0.0); } let L = normalize(fenerU.yer - P); let c = dot(N, L); if (c <= 0.0) { return vec3f(0.0); } return PI * fe * c * fenerGolge(P, N, karma(id.x, id.y, 3u)).x * kilIsik(kt, c); }

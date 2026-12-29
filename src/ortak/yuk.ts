@@ -1,2 +1,0 @@
-/** ZAYIF KARTIN YÜK ANAHTARLARI: kademe seçer (`cizici.nitelik`), kıl ile fizik okur. 1 / 1 iken ikisi de bugünkü yoldan gider, bit bit. */
-export const YUK = { /** saçta uzaklık düzeyi eşiğinin katı: 2 → ekranda ~yarısı kadar tel, kalanlar o kadar kalın (`kil.wgsl` seyrelt) */ kil: 1, /** kimse dokunmuyorken çözücünün adımı, 1/480 sn'nin katı: denetim yine ince adımda yürür, paylar toplanır */ fizik: 1 };
