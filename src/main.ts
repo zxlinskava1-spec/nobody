@@ -74,8 +74,10 @@ try {
 }
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0b0d11);
-scene.fog = new THREE.Fog(0x0b0d11, 9, 22);
+const bgColor = new THREE.Color(0x0b0d11);
+scene.background = bgColor;
+const fog = new THREE.Fog(0x0b0d11, 9, 22);
+scene.fog = fog;
 
 const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.05, 60);
 camera.position.set(1.6, 1.45, 3.4);
@@ -104,11 +106,17 @@ scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.85;
 pmrem.dispose();
 
-// Floor grid.
-const grid = new THREE.GridHelper(12, 24, 0x3a4658, 0x232b38);
-grid.material.opacity = 0.75;
-grid.material.transparent = true;
-scene.add(grid);
+// Floor grids: one for the dark studio, one for the soft slate background.
+function makeGrid(center: number, lines: number, opacity: number): THREE.GridHelper {
+  const g = new THREE.GridHelper(12, 24, center, lines);
+  g.material.opacity = opacity;
+  g.material.transparent = true;
+  return g;
+}
+const darkGrid = makeGrid(0x3a4658, 0x232b38, 0.75);
+const slateGrid = makeGrid(0x6f7885, 0x59616c, 0.6);
+slateGrid.visible = false;
+scene.add(darkGrid, slateGrid);
 
 // Touch orbit controls: 1 finger rotates, 2 fingers pinch and pan.
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -225,6 +233,211 @@ controls.addEventListener('change', updatePresetHighlight);
 // Start at a 3/4 front view, framed for a human-height model.
 applyPreset(PRESETS[1].azimuth, { distance: 3.9, elevationDeg: DEFAULT_ELEVATION });
 
+// ---- Look and feel: shading presets, background toggle, Hide UI ----
+
+type ShadingId = 'clay' | 'warm' | 'matte';
+
+interface ShadingPreset {
+  id: ShadingId;
+  label: string;
+  /** Base colour for untextured, non-metal parts. */
+  color: number;
+  roughnessScale: number;
+  roughnessMin: number;
+  roughnessMax: number;
+  metalness: number;
+  envIntensity: number;
+  goldRoughness: number;
+  goldEnvIntensity: number;
+}
+
+// Untextured parts take the preset colour and roughness. Gold keeps its own colour
+// and stays fully metallic in every preset. Values stay in a range that does not
+// blow out the white base model under the studio lights.
+const SHADING_PRESETS: readonly ShadingPreset[] = [
+  {
+    id: 'clay',
+    label: 'Neutral Clay',
+    color: 0xd9dde3,
+    roughnessScale: 1,
+    roughnessMin: 0.3,
+    roughnessMax: 1,
+    metalness: 0,
+    envIntensity: 0.85,
+    goldRoughness: 0.4,
+    goldEnvIntensity: 1,
+  },
+  {
+    id: 'warm',
+    label: 'Warm Sculpt',
+    color: 0xdba885,
+    roughnessScale: 0.95,
+    roughnessMin: 0.45,
+    roughnessMax: 0.95,
+    metalness: 0,
+    envIntensity: 0.8,
+    goldRoughness: 0.45,
+    goldEnvIntensity: 1,
+  },
+  {
+    id: 'matte',
+    label: 'Matte Studio',
+    color: 0xaeb6c0,
+    roughnessScale: 1,
+    roughnessMin: 0.72,
+    roughnessMax: 1,
+    metalness: 0,
+    envIntensity: 0.55,
+    goldRoughness: 0.36,
+    goldEnvIntensity: 1.05,
+  },
+];
+
+type BackgroundId = 'dark' | 'slate';
+
+interface BackgroundPreset {
+  label: string;
+  clear: number;
+  fogNear: number;
+  fogFar: number;
+  grid: THREE.GridHelper;
+}
+
+const BACKGROUNDS: Record<BackgroundId, BackgroundPreset> = {
+  dark: { label: 'Dark grid', clear: 0x0b0d11, fogNear: 9, fogFar: 22, grid: darkGrid },
+  slate: { label: 'Soft slate', clear: 0x454b55, fogNear: 10, fogFar: 24, grid: slateGrid },
+};
+
+let shadingId: ShadingId = 'clay';
+let backgroundId: BackgroundId = 'dark';
+let uiHidden = false;
+
+const shadingLabel = (): string =>
+  (SHADING_PRESETS.find((p) => p.id === shadingId) ?? SHADING_PRESETS[0]).label;
+
+/** Apply the active shading preset to every loaded material. No shader rebuild is needed. */
+function applyShading(): void {
+  const preset = SHADING_PRESETS.find((p) => p.id === shadingId) ?? SHADING_PRESETS[0];
+  for (const snap of loaded.materialSnapshots) {
+    const material = snap.material;
+    if (snap.isGold) {
+      material.color.copy(snap.originalColor);
+      material.metalness = 1;
+      material.roughness = preset.goldRoughness;
+      material.envMapIntensity = preset.goldEnvIntensity;
+    } else {
+      material.color.setHex(preset.color);
+      material.metalness = preset.metalness;
+      material.roughness = THREE.MathUtils.clamp(
+        snap.originalRoughness * preset.roughnessScale,
+        preset.roughnessMin,
+        preset.roughnessMax,
+      );
+      material.envMapIntensity = preset.envIntensity;
+    }
+  }
+  requestRender();
+}
+
+const lookBar = document.createElement('nav');
+lookBar.className = 'lookbar';
+lookBar.setAttribute('aria-label', 'Look and feel');
+
+const shadingButtons = new Map<ShadingId, HTMLButtonElement>();
+for (const preset of SHADING_PRESETS) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'look';
+  btn.textContent = preset.label;
+  btn.title = preset.id === 'warm' ? 'Warm sculpt / skin tint' : `${preset.label} shading`;
+  const active = preset.id === shadingId;
+  btn.classList.toggle('active', active);
+  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  btn.addEventListener('click', () => setShading(preset.id));
+  lookBar.append(btn);
+  shadingButtons.set(preset.id, btn);
+}
+
+const lookSep1 = document.createElement('span');
+lookSep1.className = 'look-sep';
+lookSep1.setAttribute('aria-hidden', 'true');
+lookBar.append(lookSep1);
+
+const bgButton = document.createElement('button');
+bgButton.type = 'button';
+bgButton.className = 'look';
+bgButton.title = 'Toggle background: dark grid or soft slate';
+bgButton.addEventListener('click', () => setBackground(backgroundId === 'dark' ? 'slate' : 'dark'));
+lookBar.append(bgButton);
+
+const lookSep2 = document.createElement('span');
+lookSep2.className = 'look-sep';
+lookSep2.setAttribute('aria-hidden', 'true');
+lookBar.append(lookSep2);
+
+const hideUiButton = document.createElement('button');
+hideUiButton.type = 'button';
+hideUiButton.className = 'look';
+hideUiButton.textContent = 'Hide UI';
+hideUiButton.title = 'Hide all controls for a clean screenshot. Tap the view to show them again.';
+hideUiButton.addEventListener('click', () => setUiHidden(true));
+lookBar.append(hideUiButton);
+app.append(lookBar);
+
+function syncBackgroundButton(): void {
+  bgButton.textContent = `Background: ${BACKGROUNDS[backgroundId].label}`;
+  bgButton.setAttribute('aria-pressed', backgroundId === 'slate' ? 'true' : 'false');
+  bgButton.classList.toggle('active', backgroundId === 'slate');
+}
+syncBackgroundButton();
+
+function setShading(id: ShadingId): void {
+  shadingId = id;
+  for (const [btnId, btn] of shadingButtons) {
+    const active = btnId === id;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  applyShading();
+  diagnostics.setLook({ shading: shadingLabel(), background: BACKGROUNDS[backgroundId].label });
+}
+
+function setBackground(id: BackgroundId): void {
+  backgroundId = id;
+  const def = BACKGROUNDS[id];
+  bgColor.setHex(def.clear);
+  fog.color.setHex(def.clear);
+  fog.near = def.fogNear;
+  fog.far = def.fogFar;
+  renderer.setClearColor(def.clear, 1);
+  darkGrid.visible = id === 'dark';
+  slateGrid.visible = id === 'slate';
+  syncBackgroundButton();
+  diagnostics.setLook({ shading: shadingLabel(), background: def.label });
+  requestRender();
+}
+
+function setUiHidden(hidden: boolean): void {
+  uiHidden = hidden;
+  // app is checked at startup; the non-null assertion keeps the hoisted function type-safe.
+  app!.classList.toggle('ui-hidden', hidden);
+  requestRender();
+}
+
+// When the UI is hidden, a tap on the view (no drag) brings it back.
+let revealTap: { id: number; x: number; y: number; t: number } | null = null;
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (!uiHidden) return;
+  revealTap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() };
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!uiHidden || !revealTap || revealTap.id !== e.pointerId) return;
+  const moved = Math.hypot(e.clientX - revealTap.x, e.clientY - revealTap.y);
+  const dt = performance.now() - revealTap.t;
+  revealTap = null;
+  if (moved < 10 && dt < 400) setUiHidden(false);
+});
+
 window.addEventListener('resize', () => {
   const w = window.innerWidth;
   const h = window.innerHeight;
@@ -270,16 +483,26 @@ async function probeModel(url: string): Promise<{ ok: true } | { ok: false; reas
 
 // ---- Loaded model state and view toggles ----
 
+interface MaterialSnapshot {
+  material: THREE.MeshStandardMaterial;
+  originalColor: THREE.Color;
+  originalRoughness: number;
+  /** True for the metallic "Gold" material; shading presets keep it metallic. */
+  isGold: boolean;
+}
+
 const loaded: {
   helperMeshes: THREE.Mesh[];
   variantMeshes: THREE.Mesh[];
   vertexColorMaterials: THREE.MeshStandardMaterial[];
+  materialSnapshots: MaterialSnapshot[];
   ignoreVertexColors: boolean;
   showHelpers: boolean;
 } = {
   helperMeshes: [],
   variantMeshes: [],
   vertexColorMaterials: [],
+  materialSnapshots: [],
   ignoreVertexColors: true,
   showHelpers: false,
 };
@@ -450,10 +673,12 @@ async function loadModel(): Promise<void> {
       const gltf = await new GLTFLoader().loadAsync(candidate.url);
       const model = gltf.scene;
 
-      // Classify helper shapes and hidden parts, and find vertex-colored materials.
+      // Classify helper shapes and hidden parts, find vertex-colored materials, and
+      // remember the original material values so shading presets can be applied.
       loaded.helperMeshes = [];
       loaded.variantMeshes = [];
       loaded.vertexColorMaterials = [];
+      loaded.materialSnapshots = [];
       const seenMaterials = new Set<THREE.Material>();
       model.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh)) return;
@@ -467,6 +692,14 @@ async function loadModel(): Promise<void> {
           if ((material as THREE.MeshStandardMaterial).vertexColors) {
             loaded.vertexColorMaterials.push(material as THREE.MeshStandardMaterial);
           }
+          if (material instanceof THREE.MeshStandardMaterial) {
+            loaded.materialSnapshots.push({
+              material,
+              originalColor: material.color.clone(),
+              originalRoughness: material.roughness,
+              isGold: /gold/i.test(material.name) || material.metalness >= 0.8,
+            });
+          }
         }
       });
       loaded.ignoreVertexColors = true;
@@ -475,6 +708,7 @@ async function loadModel(): Promise<void> {
       for (const mesh of loaded.helperMeshes) mesh.visible = false;
       // Ignore COLOR_0 by default: this model stores near-black and heat-map data in it.
       for (const material of loaded.vertexColorMaterials) material.vertexColors = false;
+      applyShading();
 
       const box = groundModel(model);
       scene.add(model);

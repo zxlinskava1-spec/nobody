@@ -1,4 +1,4 @@
-# Nobody Viewport — Step 2
+# Nobody Viewport — Step 3
 
 A small Vite + TypeScript + Three.js (WebGL2) viewport, wrapped in Capacitor Android.
 
@@ -9,7 +9,11 @@ A small Vite + TypeScript + Three.js (WebGL2) viewport, wrapped in Capacitor And
 - 5 turnaround camera buttons: `FRONT 0°`, `3/4 FRONT 45°`, `PROFILE 90°`, `3/4 BACK 135°`, `REAR 180°`. They keep the current zoom and height. The active button is highlighted when the camera lines up with a preset.
 - Model cleanup for `Dva.Nyl.Packed.glb`: `COLOR_0` vertex colors are ignored by default (the data is mostly black and heat-map colors), rig helper shapes flagged by `KHR_node_visibility` (`BoneShape`, `CollarShape`, `PoleIKShape`) are hidden, and other hidden outfit parts stay hidden. Grounding and camera framing use the visible character meshes only.
 - Studio lighting: PMREM room environment for image-based light, plus hemisphere, key, rim, and fill lights. Untextured parts stay visible instead of crushing to black.
-- Startup diagnostic panel: renderer label (`WebGLRenderer`), active context, WebGL2/WebGPU availability, GPU string, ANGLE backend, lighting, model state and source, and detected mesh count, triangle count, morph target names, bone names, vertex color state, helper meshes, hidden variant parts, and the largest meshes by bounding box. Two buttons toggle "Ignore vertex colors" and "Show helper meshes" for comparison.
+- Look & feel bar above the camera presets:
+  - Shading presets: `Neutral Clay` (default), `Warm Sculpt` (warm sculpt / skin tint), and `Matte Studio` (higher roughness, lower metalness and environment light so untextured parts do not blow out). The `Gold` material keeps its own colour and stays fully metallic in every preset.
+  - `Background` toggles between the dark studio grid and a soft neutral slate background.
+  - `Hide UI` hides all panels and bars for clean screenshots. Tap (or click) the view to show the UI again.
+- Startup diagnostic panel: renderer label (`WebGLRenderer`), active context, WebGL2/WebGPU availability, GPU string, ANGLE backend, lighting, active shading and background, model state and source, and detected mesh count, triangle count, morph target names, bone names, vertex color state, helper meshes, hidden variant parts, and the largest meshes by bounding box. Two buttons toggle "Ignore vertex colors" and "Show helper meshes" for comparison.
 - Renders on demand only: no frames are drawn while the camera is at rest.
 
 ## Model URL fallback

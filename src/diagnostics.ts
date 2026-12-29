@@ -135,6 +135,7 @@ export interface DiagnosticsPanel {
   setModelMissing(reasons: string[]): void;
   setError(message: string): void;
   setAngles(info: { angle: string; rendererString: string; vendor: string }): void;
+  setLook(info: { shading: string; background: string }): void;
 }
 
 const candidateLabel = (candidate: ModelCandidate): string =>
@@ -271,6 +272,8 @@ export function createDiagnosticsPanel(
   rows.set('gpu', ['GPU renderer', 'checking…']);
   rows.set('angle', ['ANGLE backend', 'checking…']);
   rows.set('lighting', ['Lighting', 'PMREM room environment + hemisphere, key, rim, fill', 'ok']);
+  rows.set('shading', ['Shading', 'Neutral Clay', 'ok']);
+  rows.set('background', ['Background', 'Dark grid', 'ok']);
   rows.set('model', ['Model', 'checking…']);
   rows.set('source', ['Model source', 'checking…']);
   rows.set('url', ['Model URL in use', MODEL_URL]);
@@ -392,6 +395,11 @@ export function createDiagnosticsPanel(
       rows.set('vendor', ['GPU vendor', info.vendor, 'ok']);
       rows.set('gpu', ['GPU renderer', info.rendererString, 'ok']);
       rows.set('angle', ['ANGLE backend', info.angle, 'ok']);
+      render();
+    },
+    setLook(info) {
+      rows.set('shading', ['Shading', info.shading, 'ok']);
+      rows.set('background', ['Background', info.background, 'ok']);
       render();
     },
   };

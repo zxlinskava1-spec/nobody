@@ -180,3 +180,61 @@ body {
   background: rgb(127 168 255 / 0.18);
   color: #eaf1ff;
 }
+
+.lookbar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 64px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 20px);
+  padding: 6px;
+  border: 1px solid #2a3240;
+  border-radius: 16px;
+  background: rgb(12 15 20 / 0.9);
+  z-index: 10;
+}
+
+.look {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: 1px solid #2a3240;
+  border-radius: 999px;
+  background: transparent;
+  color: #d8dde6;
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.look:hover {
+  border-color: #4a5a72;
+}
+
+.look.active {
+  border-color: #7fa8ff;
+  background: rgb(127 168 255 / 0.18);
+  color: #eaf1ff;
+}
+
+.look-sep {
+  flex: 0 0 auto;
+  align-self: stretch;
+  width: 1px;
+  margin: 2px 2px;
+  background: #2a3240;
+}
+
+/* Hide UI: clean view for screenshots. Tap the view to bring the controls back. */
+#app.ui-hidden .diag,
+#app.ui-hidden .presets,
+#app.ui-hidden .lookbar {
+  display: none;
+}
