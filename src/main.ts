@@ -108,7 +108,9 @@ pmrem.dispose();
 
 // Floor grids: one for the dark studio, one for the soft slate background.
 function makeGrid(center: number, lines: number, opacity: number): THREE.GridHelper {
-  const g = new THREE.GridHelper(12, 24, center, lines);
+  // 60 m floor with 0.5 m cells. Fog fades the far edge before it ends, so there is no
+  // hard floor cutoff when the camera looks across the floor or the user pans.
+  const g = new THREE.GridHelper(60, 120, center, lines);
   g.material.opacity = opacity;
   g.material.transparent = true;
   return g;
@@ -130,10 +132,44 @@ controls.maxDistance = 9;
 controls.maxPolarAngle = Math.PI * 0.495;
 controls.target.set(0, 0.9, 0);
 controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+
+// Pan clamp: keep the orbit target inside the body (roughly 0.1 m to 1.4 m for the
+// 1.7 m rig), so panning cannot push the head or the feet out of view. The camera moves
+// by the same amount, so zoom, angle and framing stay the same.
+const TARGET_Y_MIN = 0.1;
+const TARGET_Y_MAX = 1.4;
+/** Free space kept above the head at the top of the frame. */
+const HEAD_MARGIN = 0.08;
+/** Bounding box of the grounded model, used by Reset View and double-tap recenter. */
+let modelBounds: THREE.Box3 | null = null;
+
+function constrainTargetAndFloor(): void {
+  const target = controls.target;
+  const offset = camera.position.clone().sub(target);
+  const distance = offset.length();
+  // The lower the target, the higher the model sits in the frame. On wide screens (small
+  // camera distance) 0.1 m would push the head off the top, so the lower bound rises
+  // until the top of the frame is above the head. On tall screens it stays at 0.1 m.
+  const elevation = Math.atan2(offset.y, Math.hypot(offset.x, offset.z));
+  const halfHeight = distance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.cos(elevation);
+  const keepHead = modelBounds ? modelBounds.max.y + HEAD_MARGIN - halfHeight : TARGET_Y_MIN;
+  const yMin = Math.min(TARGET_Y_MAX, Math.max(TARGET_Y_MIN, keepHead));
+  const clampedY = THREE.MathUtils.clamp(target.y, yMin, TARGET_Y_MAX);
+  const dy = clampedY - target.y;
+  if (dy !== 0) {
+    target.y = clampedY;
+    camera.position.y += dy;
+  }
+  // The floor grid follows the pan target, so the floor always continues around the model.
+  darkGrid.position.set(target.x, 0, target.z);
+  slateGrid.position.set(target.x, 0, target.z);
+}
+controls.addEventListener('change', constrainTargetAndFloor);
 controls.update();
 
 // Render on demand: only draw when something changed. With damping, OrbitControls
-// fires 'change' while it settles, so the loop stops by itself at rest.
+// fires 'change' while it settles, so the loop stops by itself at rest. While a rig
+// clip plays, each frame asks for the next one; when it pauses, drawing stops.
 let frameHandle = 0;
 const requestRender = (): void => {
   if (frameHandle === 0) frameHandle = requestAnimationFrame(draw);
@@ -141,6 +177,15 @@ const requestRender = (): void => {
 
 function draw(): void {
   frameHandle = 0;
+  if (rigPlaying && mixer) {
+    const now = performance.now();
+    // Clamp the step so a long gap (background tab) does not skip the whole clip.
+    const dt = Math.min(Math.max((now - rigLastTick) / 1000, 0), 0.1);
+    rigLastTick = now;
+    mixer.update(dt);
+    syncRigTimeUI();
+    if (rigPlaying) requestRender();
+  }
   controls.update();
   renderer.render(scene, camera);
 }
@@ -375,6 +420,28 @@ lookSep2.className = 'look-sep';
 lookSep2.setAttribute('aria-hidden', 'true');
 lookBar.append(lookSep2);
 
+const resetButton = document.createElement('button');
+resetButton.type = 'button';
+resetButton.className = 'look';
+resetButton.textContent = 'Reset View';
+resetButton.title = 'Recenter the model and fit it in view. You can also double-tap the view.';
+resetButton.addEventListener('click', () => resetView());
+lookBar.append(resetButton);
+
+const drawerButton = document.createElement('button');
+drawerButton.type = 'button';
+drawerButton.className = 'look';
+drawerButton.textContent = 'Rig & Morphs';
+drawerButton.title = 'Open or close the rig playback and morph controls';
+drawerButton.setAttribute('aria-pressed', 'false');
+drawerButton.addEventListener('click', () => toggleDrawer());
+lookBar.append(drawerButton);
+
+const lookSep3 = document.createElement('span');
+lookSep3.className = 'look-sep';
+lookSep3.setAttribute('aria-hidden', 'true');
+lookBar.append(lookSep3);
+
 const hideUiButton = document.createElement('button');
 hideUiButton.type = 'button';
 hideUiButton.className = 'look';
@@ -424,18 +491,53 @@ function setUiHidden(hidden: boolean): void {
   requestRender();
 }
 
-// When the UI is hidden, a tap on the view (no drag) brings it back.
-let revealTap: { id: number; x: number; y: number; t: number } | null = null;
+// Taps on the view (no drag):
+// - When the UI is hidden, a tap shows it again.
+// - A double tap recenters the model and fits it in view again.
+let canvasPress: { id: number; x: number; y: number; t: number; multi: boolean } | null = null;
+let lastTap: { x: number; y: number; t: number } | null = null;
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (!uiHidden) return;
-  revealTap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() };
+  if (!e.isPrimary) {
+    // A second finger means pinch or two-finger pan, not a tap.
+    if (canvasPress) canvasPress.multi = true;
+    return;
+  }
+  canvasPress = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), multi: false };
+});
+renderer.domElement.addEventListener('pointercancel', () => {
+  canvasPress = null;
 });
 renderer.domElement.addEventListener('pointerup', (e) => {
-  if (!uiHidden || !revealTap || revealTap.id !== e.pointerId) return;
-  const moved = Math.hypot(e.clientX - revealTap.x, e.clientY - revealTap.y);
-  const dt = performance.now() - revealTap.t;
-  revealTap = null;
-  if (moved < 10 && dt < 400) setUiHidden(false);
+  const press = canvasPress;
+  if (!press || press.id !== e.pointerId) return;
+  canvasPress = null;
+  if (press.multi) {
+    lastTap = null;
+    return;
+  }
+  const moved = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+  const dt = performance.now() - press.t;
+  if (moved >= 10 || dt >= 300) {
+    lastTap = null;
+    return;
+  }
+  // It was a tap.
+  if (uiHidden) {
+    setUiHidden(false);
+    lastTap = null;
+    return;
+  }
+  const now = performance.now();
+  const isDoubleTap =
+    lastTap !== null &&
+    now - lastTap.t < 350 &&
+    Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40;
+  if (isDoubleTap) {
+    lastTap = null;
+    resetView();
+  } else {
+    lastTap = { x: e.clientX, y: e.clientY, t: now };
+  }
 });
 
 window.addEventListener('resize', () => {
@@ -524,6 +626,381 @@ function setShowHelpers(show: boolean): void {
   requestRender();
 }
 
+// ---- Rig playback and morph drawer ----
+
+interface MorphBinding {
+  mesh: THREE.Mesh;
+  index: number;
+}
+
+const RIG_CLIP_NAME = 'Dva Rig Action';
+const morphBindings = new Map<string, MorphBinding[]>();
+const morphRows: { name: string; el: HTMLElement }[] = [];
+
+let mixer: THREE.AnimationMixer | null = null;
+let rigAction: THREE.AnimationAction | null = null;
+let rigDuration = 0;
+let rigPlaying = false;
+let rigLoop = true;
+let rigSpeed = 1;
+let rigLastTick = 0;
+let drawerOpen = false;
+
+const drawer = document.createElement('aside');
+drawer.className = 'drawer closed';
+drawer.setAttribute('aria-label', 'Rig and morphs');
+
+const drawerHead = document.createElement('div');
+drawerHead.className = 'drawer-head';
+const drawerTitle = document.createElement('h2');
+drawerTitle.textContent = 'Rig & Morphs';
+const drawerCollapse = document.createElement('button');
+drawerCollapse.type = 'button';
+drawerCollapse.className = 'ctl';
+drawerCollapse.textContent = 'Collapse';
+drawerCollapse.addEventListener('click', () => setDrawerOpen(false));
+drawerHead.append(drawerTitle, drawerCollapse);
+
+const drawerBody = document.createElement('div');
+drawerBody.className = 'drawer-body';
+
+// Rig action playback.
+const rigSec = document.createElement('section');
+rigSec.className = 'drawer-sec';
+const rigHeading = document.createElement('h3');
+rigHeading.textContent = 'Rig action';
+const rigInfo = document.createElement('div');
+rigInfo.className = 'rig-info';
+rigInfo.textContent = 'Waiting for the model.';
+
+const rigButtons = document.createElement('div');
+rigButtons.className = 'rig-row';
+const playButton = document.createElement('button');
+playButton.type = 'button';
+playButton.className = 'ctl';
+playButton.textContent = 'Play';
+playButton.disabled = true;
+playButton.addEventListener('click', () => toggleRigPlay());
+const loopButton = document.createElement('button');
+loopButton.type = 'button';
+loopButton.className = 'ctl';
+loopButton.disabled = true;
+loopButton.addEventListener('click', () => setRigLoop(!rigLoop));
+rigButtons.append(playButton, loopButton);
+
+const scrubRow = document.createElement('div');
+scrubRow.className = 'rig-row';
+const scrubber = document.createElement('input');
+scrubber.type = 'range';
+scrubber.className = 'scrub';
+scrubber.min = '0';
+scrubber.max = '0';
+scrubber.step = '0.001';
+scrubber.value = '0';
+scrubber.disabled = true;
+scrubber.setAttribute('aria-label', 'Rig action time');
+scrubber.addEventListener('input', () => seekRig(Number(scrubber.value)));
+const timeLabel = document.createElement('span');
+timeLabel.className = 'rig-time';
+timeLabel.textContent = '0.00 / 0.00 s';
+scrubRow.append(scrubber, timeLabel);
+
+const speedRow = document.createElement('label');
+speedRow.className = 'rig-row rig-speed';
+const speedText = document.createElement('span');
+speedText.textContent = 'Speed';
+const speedSelect = document.createElement('select');
+speedSelect.className = 'ctl';
+speedSelect.setAttribute('aria-label', 'Rig action speed');
+for (const value of [0.25, 0.5, 1, 1.5, 2]) {
+  const opt = document.createElement('option');
+  opt.value = String(value);
+  opt.textContent = `${value}×`;
+  opt.selected = value === 1;
+  speedSelect.append(opt);
+}
+speedSelect.addEventListener('change', () => {
+  const value = Number(speedSelect.value);
+  rigSpeed = Number.isFinite(value) && value > 0 ? value : 1;
+  if (rigAction) rigAction.timeScale = rigSpeed;
+});
+speedRow.append(speedText, speedSelect);
+
+rigSec.append(rigHeading, rigInfo, rigButtons, scrubRow, speedRow);
+
+// Morph sliders with search.
+const morphSec = document.createElement('section');
+morphSec.className = 'drawer-sec';
+const morphHeading = document.createElement('h3');
+morphHeading.append('Morphs ');
+const morphCount = document.createElement('span');
+morphCount.className = 'morph-count';
+morphCount.textContent = '0';
+morphHeading.append(morphCount);
+
+const morphTools = document.createElement('div');
+morphTools.className = 'morph-tools';
+const morphSearch = document.createElement('input');
+morphSearch.type = 'search';
+morphSearch.className = 'morph-search';
+morphSearch.placeholder = 'Search morphs';
+morphSearch.setAttribute('aria-label', 'Search morphs');
+morphSearch.disabled = true;
+morphSearch.addEventListener('input', () => filterMorphRows());
+const resetMorphsButton = document.createElement('button');
+resetMorphsButton.type = 'button';
+resetMorphsButton.className = 'ctl';
+resetMorphsButton.textContent = 'Reset Morphs';
+resetMorphsButton.disabled = true;
+resetMorphsButton.addEventListener('click', () => resetMorphs());
+morphTools.append(morphSearch, resetMorphsButton);
+
+const morphEmpty = document.createElement('div');
+morphEmpty.className = 'morph-empty';
+morphEmpty.textContent = 'Morphs load with the model.';
+
+const morphList = document.createElement('div');
+morphList.className = 'morph-list';
+morphList.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement) || !el.classList.contains('morph-slider')) return;
+  const name = el.dataset.morph;
+  if (name === undefined) return;
+  const value = Number(el.value);
+  setMorph(name, value);
+  const out = el.closest('.morph-row')?.querySelector('output');
+  if (out) out.textContent = value.toFixed(2);
+});
+
+morphSec.append(morphHeading, morphTools, morphEmpty, morphList);
+drawerBody.append(rigSec, morphSec);
+drawer.append(drawerHead, drawerBody);
+app.append(drawer);
+
+function setDrawerOpen(open: boolean): void {
+  drawerOpen = open;
+  drawer.classList.toggle('closed', !open);
+  drawerButton.classList.toggle('active', open);
+  drawerButton.setAttribute('aria-pressed', open ? 'true' : 'false');
+}
+
+function toggleDrawer(): void {
+  setDrawerOpen(!drawerOpen);
+}
+
+function setRigControlsEnabled(enabled: boolean): void {
+  playButton.disabled = !enabled;
+  loopButton.disabled = !enabled;
+  scrubber.disabled = !enabled;
+  speedSelect.disabled = !enabled;
+}
+
+function syncPlayButton(): void {
+  playButton.textContent = rigPlaying ? 'Pause' : 'Play';
+  playButton.classList.toggle('active', rigPlaying);
+  playButton.setAttribute('aria-pressed', rigPlaying ? 'true' : 'false');
+}
+
+function syncLoopButton(): void {
+  loopButton.textContent = `Loop: ${rigLoop ? 'ON' : 'OFF'}`;
+  loopButton.classList.toggle('active', rigLoop);
+  loopButton.setAttribute('aria-pressed', rigLoop ? 'true' : 'false');
+  if (rigAction) {
+    rigAction.loop = rigLoop ? THREE.LoopRepeat : THREE.LoopOnce;
+    rigAction.clampWhenFinished = true;
+  }
+}
+
+function syncRigTimeUI(): void {
+  const t = rigAction ? THREE.MathUtils.clamp(rigAction.time, 0, rigDuration) : 0;
+  scrubber.value = String(t);
+  timeLabel.textContent = `${t.toFixed(2)} / ${rigDuration.toFixed(2)} s`;
+}
+
+function playRig(): void {
+  if (!rigAction || !mixer) return;
+  // Restart from frame 0 when the clip sits at its end (finished, or looping at the last frame).
+  if (rigAction.time >= rigDuration - 1e-4) rigAction.reset();
+  rigAction.paused = false;
+  rigAction.enabled = true;
+  rigAction.timeScale = rigSpeed;
+  rigPlaying = true;
+  rigLastTick = performance.now();
+  syncPlayButton();
+  requestRender();
+}
+
+function pauseRig(): void {
+  rigPlaying = false;
+  syncPlayButton();
+  syncRigTimeUI();
+}
+
+function toggleRigPlay(): void {
+  if (rigPlaying) pauseRig();
+  else playRig();
+}
+
+function setRigLoop(loop: boolean): void {
+  rigLoop = loop;
+  syncLoopButton();
+}
+
+function seekRig(t: number): void {
+  if (!rigAction || !mixer) return;
+  // A tiny epsilon keeps a looping clip from wrapping back to 0 at the exact end.
+  rigAction.time = THREE.MathUtils.clamp(t, 0, Math.max(0, rigDuration - 1e-4));
+  // update(0) applies the pose at that time without advancing the clip.
+  mixer.update(0);
+  syncRigTimeUI();
+  requestRender();
+}
+
+function setupRig(model: THREE.Object3D, animations: THREE.AnimationClip[]): void {
+  if (mixer) {
+    mixer.stopAllAction();
+    mixer.uncacheRoot(model);
+  }
+  mixer = null;
+  rigAction = null;
+  rigPlaying = false;
+  rigDuration = 0;
+  syncPlayButton();
+
+  const clip = animations.find((c) => c.name === RIG_CLIP_NAME) ?? null;
+  if (!clip) {
+    rigInfo.textContent =
+      animations.length > 0
+        ? `"${RIG_CLIP_NAME}" not found. Clips in this model: ${animations.map((c) => c.name || '(unnamed)').join(', ')}.`
+        : `"${RIG_CLIP_NAME}" not found. This model has no animation clips.`;
+    setRigControlsEnabled(false);
+    return;
+  }
+
+  mixer = new THREE.AnimationMixer(model);
+  rigAction = mixer.clipAction(clip);
+  rigDuration = clip.duration;
+  rigLoop = true;
+  rigAction.clampWhenFinished = true;
+  syncLoopButton();
+  rigAction.timeScale = rigSpeed;
+  // Ready at frame 0, paused. The rest pose stays until the user presses Play or moves
+  // the scrubber, so loading the model does not trigger extra frames.
+  rigAction.play();
+  rigAction.paused = true;
+  mixer.addEventListener('finished', (e) => {
+    if (e.action !== rigAction) return;
+    rigPlaying = false;
+    syncPlayButton();
+    syncRigTimeUI();
+  });
+
+  scrubber.max = String(rigDuration);
+  scrubber.value = '0';
+  rigInfo.textContent = `${clip.name} · ${rigDuration.toFixed(2)} s · ${clip.tracks.length} tracks`;
+  setRigControlsEnabled(true);
+  syncRigTimeUI();
+}
+
+function setupMorphs(model: THREE.Object3D): void {
+  morphBindings.clear();
+  morphRows.length = 0;
+  morphList.textContent = '';
+
+  const add = (name: string, mesh: THREE.Mesh, index: number): void => {
+    const list = morphBindings.get(name);
+    if (list) list.push({ mesh, index });
+    else morphBindings.set(name, [{ mesh, index }]);
+  };
+
+  // One slider per unique morph name. A name shared by several meshes moves all of them.
+  model.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const dict = obj.morphTargetDictionary;
+    if (dict) {
+      for (const [name, index] of Object.entries(dict)) add(name, obj, index);
+      return;
+    }
+    const count = obj.geometry.morphAttributes.position?.length ?? 0;
+    for (let i = 0; i < count; i += 1) add(`(unnamed morph ${i})`, obj, i);
+  });
+
+  const fragment = document.createDocumentFragment();
+  for (const name of morphBindings.keys()) {
+    const row = document.createElement('label');
+    row.className = 'morph-row';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'morph-name';
+    nameEl.textContent = name;
+    nameEl.title = name;
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.className = 'morph-slider';
+    slider.min = '0';
+    slider.max = '1';
+    slider.step = '0.01';
+    slider.value = '0';
+    slider.dataset.morph = name;
+    slider.setAttribute('aria-label', `Morph ${name}`);
+    const valueEl = document.createElement('output');
+    valueEl.className = 'morph-val';
+    valueEl.textContent = '0.00';
+    row.append(nameEl, slider, valueEl);
+    fragment.append(row);
+    morphRows.push({ name, el: row });
+  }
+  morphList.append(fragment);
+
+  const count = morphBindings.size;
+  morphSearch.disabled = count === 0;
+  resetMorphsButton.disabled = count === 0;
+  morphSearch.value = '';
+  morphEmpty.hidden = count > 0;
+  morphEmpty.textContent = count === 0 ? 'This model has no morph targets.' : '';
+  morphCount.textContent = String(count);
+}
+
+function filterMorphRows(): void {
+  const query = morphSearch.value.trim().toLowerCase();
+  let visible = 0;
+  for (const row of morphRows) {
+    const show = query === '' || row.name.toLowerCase().includes(query);
+    row.el.hidden = !show;
+    if (show) visible += 1;
+  }
+  const total = morphRows.length;
+  morphEmpty.hidden = total > 0 && visible > 0;
+  morphEmpty.textContent =
+    total === 0 ? 'This model has no morph targets.' : visible === 0 ? 'No morphs match this search.' : '';
+  morphCount.textContent = query === '' ? String(total) : `${visible} / ${total}`;
+}
+
+function setMorph(name: string, value: number): void {
+  const list = morphBindings.get(name);
+  if (!list) return;
+  for (const binding of list) {
+    const influences = binding.mesh.morphTargetInfluences;
+    if (influences && binding.index < influences.length) influences[binding.index] = value;
+  }
+  requestRender();
+}
+
+function resetMorphs(): void {
+  for (const list of morphBindings.values()) {
+    for (const binding of list) {
+      const influences = binding.mesh.morphTargetInfluences;
+      if (influences && binding.index < influences.length) influences[binding.index] = 0;
+    }
+  }
+  for (const row of morphRows) {
+    const slider = row.el.querySelector<HTMLInputElement>('.morph-slider');
+    if (slider) slider.value = '0';
+    const out = row.el.querySelector('output');
+    if (out) out.textContent = '0.00';
+  }
+  requestRender();
+}
+
 /** True when the glTF node asks to be hidden. GLTFLoader r188 ignores KHR_node_visibility. */
 function isHiddenByGltfFlag(obj: THREE.Object3D): boolean {
   const ext = (obj.userData as { gltfExtensions?: { KHR_node_visibility?: { visible?: boolean } } })
@@ -580,6 +1057,17 @@ function frameCamera(box: THREE.Box3): void {
   controls.minDistance = Math.max(0.25, radius * 0.4);
   controls.maxDistance = Math.max(distance * 2.5, 9);
   applyPreset(PRESETS[1].azimuth, { distance, elevationDeg: DEFAULT_ELEVATION });
+}
+
+/** Reset View and double-tap: recenter the model, fit it in view, back to 3/4 front. */
+function resetView(): void {
+  if (modelBounds) {
+    frameCamera(modelBounds);
+  } else {
+    controls.target.set(0, 0.9, 0);
+    applyPreset(PRESETS[1].azimuth, { distance: 3.9, elevationDeg: DEFAULT_ELEVATION });
+  }
+  requestRender();
 }
 
 function analyzeModel(root: THREE.Object3D): ModelStats {
@@ -712,6 +1200,9 @@ async function loadModel(): Promise<void> {
 
       const box = groundModel(model);
       scene.add(model);
+      setupRig(model, gltf.animations);
+      setupMorphs(model);
+      modelBounds = box;
       diagnostics.setModelLoaded(candidate, analyzeModel(model));
       if (box) {
         frameCamera(box);

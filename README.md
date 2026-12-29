@@ -1,9 +1,10 @@
-# Nobody Viewport — Step 3
+# Nobody Viewport — Step 4
 
 A small Vite + TypeScript + Three.js (WebGL2) viewport, wrapped in Capacitor Android.
 
 - Dark studio background with a floor grid.
-- Touch orbit controls: 1 finger rotates, 2 fingers pinch and pan.
+- Touch orbit controls: 1 finger rotates, 2 fingers pinch and pan. Panning clamps the orbit target to 0.1–1.4 m height, so the head or the feet cannot leave the view. The 60 m floor grid follows the pan target and fog fades its far edge, so the floor has no hard cutoff on angled pans.
+- `Reset View` recenters the model, fits it in view, and returns to the 3/4 front view. A double tap on the view does the same.
 - Model loader: checks `./assets/models/human_base_female.glb` first. If it is missing or fails to load, it uses `VITE_MODEL_URL` as a fallback.
 - The loaded model is scaled to 1.7 m, its feet sit at `y = 0` on the floor grid, and the camera auto-frames it for the current screen shape.
 - 5 turnaround camera buttons: `FRONT 0°`, `3/4 FRONT 45°`, `PROFILE 90°`, `3/4 BACK 135°`, `REAR 180°`. They keep the current zoom and height. The active button is highlighted when the camera lines up with a preset.
@@ -13,6 +14,9 @@ A small Vite + TypeScript + Three.js (WebGL2) viewport, wrapped in Capacitor And
   - Shading presets: `Neutral Clay` (default), `Warm Sculpt` (warm sculpt / skin tint), and `Matte Studio` (higher roughness, lower metalness and environment light so untextured parts do not blow out). The `Gold` material keeps its own colour and stays fully metallic in every preset.
   - `Background` toggles between the dark studio grid and a soft neutral slate background.
   - `Hide UI` hides all panels and bars for clean screenshots. Tap (or click) the view to show the UI again.
+- Rig & Morphs drawer (opened from the `Rig & Morphs` button in the look bar, closed with `Collapse` or the same button):
+  - Rig action playback for the `Dva Rig Action` clip: Play/Pause, Loop ON/OFF, a time scrubber, and speed (0.25× to 2×). The clip starts paused in the rest pose. Frames are drawn only while the clip plays or when the scrubber moves. The clip plays exactly as stored in the GLB. In this model the stored clip does not match the rest pose: it sets the hip translation to zero and drops the hip rest rotation, so the body turns upside down when it plays. The viewer does not change the clip data.
+  - Morph sliders for the 194 deduplicated morph targets (one slider per name; a name shared by several meshes moves all of them), a search box to filter the list, and `Reset Morphs` to set all values to 0.
 - Startup diagnostic panel: renderer label (`WebGLRenderer`), active context, WebGL2/WebGPU availability, GPU string, ANGLE backend, lighting, active shading and background, model state and source, and detected mesh count, triangle count, morph target names, bone names, vertex color state, helper meshes, hidden variant parts, and the largest meshes by bounding box. Two buttons toggle "Ignore vertex colors" and "Show helper meshes" for comparison.
 - Renders on demand only: no frames are drawn while the camera is at rest.
 

@@ -232,9 +232,210 @@ body {
   background: #2a3240;
 }
 
+/* Rig & Morphs drawer: a bottom sheet that covers the bars while it is open. */
+.drawer {
+  position: fixed;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(560px, 100%);
+  max-height: min(62vh, 560px);
+  padding-bottom: env(safe-area-inset-bottom);
+  border: 1px solid #2a3240;
+  border-bottom: none;
+  border-radius: 16px 16px 0 0;
+  background: rgb(12 15 20 / 0.97);
+  font-size: 11px;
+  z-index: 20;
+}
+
+.drawer.closed {
+  display: none;
+}
+
+.drawer-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #2a3240;
+}
+
+.drawer-head h2 {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #9fb0c8;
+}
+
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 12px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.drawer-sec h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #9fb0c8;
+}
+
+.rig-info {
+  margin-bottom: 2px;
+  color: #7f8ea3;
+}
+
+.rig-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.rig-row .scrub {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  accent-color: #7fa8ff;
+}
+
+.rig-time {
+  flex: 0 0 auto;
+  min-width: 92px;
+  text-align: right;
+  font-size: 10px;
+  color: #9fb0c8;
+}
+
+.rig-speed {
+  color: #7f8ea3;
+}
+
+.rig-speed select {
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: #0e1218;
+}
+
+.ctl {
+  padding: 5px 10px;
+  border: 1px solid #2a3240;
+  border-radius: 999px;
+  background: transparent;
+  color: #d8dde6;
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ctl:hover {
+  border-color: #4a5a72;
+}
+
+.ctl.active {
+  border-color: #7fa8ff;
+  background: rgb(127 168 255 / 0.18);
+  color: #eaf1ff;
+}
+
+.ctl:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.morph-count {
+  color: #7f8ea3;
+  font-weight: 400;
+}
+
+.morph-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.morph-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #2a3240;
+  border-radius: 8px;
+  background: #0e1218;
+  color: #d8dde6;
+  font: inherit;
+  font-size: 11px;
+}
+
+.morph-search::placeholder {
+  color: #66748a;
+}
+
+.morph-empty {
+  padding: 4px 0;
+  color: #7f8ea3;
+}
+
+.morph-empty[hidden] {
+  display: none;
+}
+
+.morph-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.morph-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.morph-row[hidden] {
+  display: none;
+}
+
+.morph-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #c4cedd;
+}
+
+.morph-slider {
+  flex: 0 0 104px;
+  width: 104px;
+  margin: 0;
+  accent-color: #7fa8ff;
+}
+
+.morph-val {
+  flex: 0 0 32px;
+  text-align: right;
+  font-size: 10px;
+  color: #9fb0c8;
+}
+
 /* Hide UI: clean view for screenshots. Tap the view to bring the controls back. */
 #app.ui-hidden .diag,
 #app.ui-hidden .presets,
-#app.ui-hidden .lookbar {
+#app.ui-hidden .lookbar,
+#app.ui-hidden .drawer {
   display: none;
 }
