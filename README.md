@@ -15,8 +15,7 @@ A small Vite + TypeScript + Three.js (WebGL2) viewport, wrapped in Capacitor And
 The fallback URL is read at build time from the Vite env variable `VITE_MODEL_URL`.
 
 - Local: create a file named `.env` in the project root with `VITE_MODEL_URL=<url>`, or export the variable before `npm run build`.
-- CI (GitHub Actions): add a repository variable or secret named `VITE_MODEL_URL` in
-  GitHub → Settings → Secrets and variables → Actions. The workflow passes it to the build.
+- CI (GitHub Actions): the workflow uses the `Dva.Nyl.Packed.glb` asset of the `latest-debug` release as the default model. GitHub Release URLs send no CORS headers, so the workflow downloads the file into `public/assets/models/human_base_female.glb` before the build and the APK bundles it as the local model. To use another URL, add a repository variable or secret named `VITE_MODEL_URL` in GitHub → Settings → Secrets and variables → Actions.
 - The URL must be reachable from the app WebView and allow cross-origin reads (CORS).
   The diagnostic panel shows the exact reason when the fallback check or load fails.
 

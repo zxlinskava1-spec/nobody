@@ -38,11 +38,23 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Put model into the APK
+        env:
+          # Default model: the Dva.Nyl.Packed.glb asset on the latest-debug release.
+          # Set a repository variable or secret named VITE_MODEL_URL to use another URL.
+          # GitHub Release asset URLs send no CORS headers, so the WebView cannot fetch
+          # them directly. Download the file into public/ and bundle it as the local model.
+          MODEL_URL: ${{ vars.VITE_MODEL_URL || secrets.VITE_MODEL_URL || 'https://github.com/zxlinskava1-spec/nobody/releases/download/latest-debug/Dva.Nyl.Packed.glb' }}
+        run: |
+          if [ ! -s public/assets/models/human_base_female.glb ]; then
+            curl -fL --retry 3 --retry-delay 5 -o public/assets/models/human_base_female.glb "$MODEL_URL"
+          fi
+          ls -l public/assets/models/human_base_female.glb
+
       - name: Build debug APK
         env:
-          # Optional fallback URL for human_base_female.glb (for example a GitHub Release asset URL).
-          # Set it as a repository variable or secret named VITE_MODEL_URL.
-          VITE_MODEL_URL: ${{ vars.VITE_MODEL_URL || secrets.VITE_MODEL_URL }}
+          # Fallback URL only. The bundled local file wins when it exists.
+          VITE_MODEL_URL: ${{ vars.VITE_MODEL_URL || secrets.VITE_MODEL_URL || 'https://github.com/zxlinskava1-spec/nobody/releases/download/latest-debug/Dva.Nyl.Packed.glb' }}
         run: |
           chmod +x android/gradlew
           npm run apk
